@@ -99,4 +99,5 @@ Pagination 25/25 PASS. Race 1 5/5 PASS. **Race 2: FAILED, cause was a wrong test
 | Final regression | done, see DEVELOPMENT_PROGRESS.md |
 | Git | logical commits prepared; push awaits your approval |
 
-M7 closes when the migration #13 evidence and the Android visual re-check are in, and you accept iOS as NOT RUN for now.
+**M7 CLOSED 2026-12-02.** Migration #13 applied live (permission check false, false); Android re-check passed (all seven items); iOS NOT RUN, deferred until release readiness (mandatory before any iOS release); final regression clean; commits pushed to origin/main.
+

@@ -17,7 +17,7 @@ Rule: a feature is **Complete** only when it works **and has been tested**. "Cod
 | M4 — Invites + guest claim | ✅ Delivered within M3.5 (ADR-055 to ADR-062) |
 | M5 — Expenses + split types | ✅ **Complete locally (Checkpoints 1 to 6; input validation refinement approved 2026-11-25).** Migrations #8 to #11 are written; the live check on 2026-11-25 shows all of them present (0 failures, 0 warnings). Not committed. **Not ready for public deployment: ADR-054 rate limiting is still outstanding.** See the Checkpoint 6 section. |
 | M6 — Balances + settlement plan | ✅ **Complete locally (close-out 2026-11-26; ADR-065).** Display-only suggested payments in the Balances tab. No database or migration change. Not committed. |
-| M7 — Repayment tracking | 🟡 **Checkpoint 1 complete (ADR-066 approved). Checkpoint 2 (database) applied live by you and verified. Checkpoint 3 (core ledger and services) BUILT AND TESTED LOCALLY, nothing committed. Checkpoints 4 to 6 not started.** Full design: `docs/M7_REPAYMENTS_DESIGN.md`. |
+| M7 — Repayment tracking | ✅ **COMPLETE (closed 2026-12-02).** Live stages 1 to 6, live pagination 25/25 and live races 1 to 5 (user-performed); migration #13 applied live with permission result false, false; Android re-check passed; final regression clean (core 803, app 470, API 17, script helpers 8, database 552/552, browser 1,476 plus one corrected stale check re-run). **iOS: NOT RUN, deferred until release readiness (mandatory before any iOS release).** Three moderate build-tooling advisories documented for production readiness. |
 | M8 — Complete financial management (revised; see `ROADMAP_AND_M8_PROPOSAL.md`) | Proposal only; awaiting your decisions D1 to D10. Not started. (Old scope: dashboard, activity feed, basic budgets; the activity feed moves to M10.) |
 | M9 — Web layouts, dark mode, polish | Not started |
 | M10 — Hardening + live deployment | Not started |
@@ -1561,3 +1561,10 @@ Triggered by real Android findings (amounts, dates and status labels overflowing
 | Local database tests (real Postgres engine, includes security audit and migration #13 tests) | 552/552 pass with `--maxWorkers=3` (a first run with default parallelism crashed its workers on memory, not on a test: this is why the worker limit exists) |
 | Browser simulation, complete suite | 1,476 pass, 1 stale expectation (the desktop Home tab list) fixed; the scenario containing it re-run: 55/55. Effectively 1,477/1,477. This is a fake-backend browser simulation, NOT live and NOT native |
 | Security review | secret scan clean; `.env` ignored; `npm audit --omit=dev`: 3 moderate advisories, all one chain (minimatch denial-of-service via expo build tooling); the only fix is a breaking Expo downgrade, so accepted and tracked for the production-readiness pass |
+
+## M7 CLOSED (2026-12-02)
+- **Migration #13:** approved and applied live by the owner. Reported verification: `has_function_privilege` for `anon` and `authenticated` on `repayment_proxy_side_conflict(uuid,uuid,uuid)` both **false**. That query would raise an error if the function did not exist, so the result also shows the helper is present; the separate `pg_proc` row result was not reported and is not claimed. No other live SQL result is recorded.
+- **Android (real phone, user-reported):** all seven re-check items passed: Home filters on one scrollable line; All shows non-archived trips; finance tabs on one line; repayment filters on one line; indicators correct; compact Repayments screen; Light and Dark.
+- **iOS: NOT RUN, deferred until release readiness.** Mandatory before any iOS release.
+- **Accepted and tracked for production readiness:** consistent-snapshot reads; ADR-054 rate limiting; the three moderate minimatch advisories (breaking Expo downgrade not taken).
+- All earlier results, including the initial script failures and their fixes, are preserved above.

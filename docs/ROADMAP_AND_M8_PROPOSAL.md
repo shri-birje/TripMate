@@ -1,6 +1,6 @@
 # TripMate roadmap (revised) and consolidated M8 architecture proposal
 
-Status: **M7 close-out in progress (live pagination and races passed; migration #13 evidence and an Android visual re-check outstanding). Decisions D1 to D10 APPROVED by the owner; the detailed design and the remaining decisions D11 to D15 are in `M8_ARCHITECTURE.md`. Nothing in M8 has been built and M8 does not start until M7 is closed.** No dependency was added, no migration was applied, no live schema was touched. Historical milestone records (M0 to M7) are not renumbered. Items that need your approval are collected in section 7 so they can be answered in one pass.
+Status: **M7 CLOSED 2026-12-02. M8 implementation in progress (local only). Decisions D1 to D10 APPROVED by the owner; the detailed design and the remaining decisions D11 to D15 are in `M8_ARCHITECTURE.md`. Nothing in M8 has been built and M8 does not start until M7 is closed.** No dependency was added, no migration was applied, no live schema was touched. Historical milestone records (M0 to M7) are not renumbered. Items that need your approval are collected in section 7 so they can be answered in one pass.
 
 ---
 

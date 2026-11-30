@@ -19,7 +19,7 @@ migration, Storage policies and (probably) new dependencies, so per the brief it
 1. **Where stored.** One private Supabase Storage bucket, `avatars`. Object path `{user_id}/{uuid}.jpg` (a new unique name per upload, so a
    replaced photo is never served stale from a cache). `profiles.avatar_path` holds that path (never a URL, never image bytes).
 2. **Bucket required?** Yes: `avatars`, `public = false`, `file_size_limit = 512 KB`, `allowed_mime_types = image/jpeg`.
-3. **Column / migration.** No new column (reuse `avatar_path`). One new migration (#13) would: create the bucket, add the Storage policies below,
+3. **Column / migration.** No new column (reuse `avatar_path`). One new migration (a later number: #13 is now the guest-proxy fix, see ADR-070) would: create the bucket, add the Storage policies below,
    and add a CHECK so `avatar_path` is either null or starts with the owner's own id (`avatar_path like id::text || '/%'`), so a user cannot point
    their profile at someone else's file.
 4. **Policies and ownership.** On `storage.objects` for bucket `avatars`:

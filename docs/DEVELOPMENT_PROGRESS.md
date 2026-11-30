@@ -18,7 +18,7 @@ Rule: a feature is **Complete** only when it works **and has been tested**. "Cod
 | M5 — Expenses + split types | ✅ **Complete locally (Checkpoints 1 to 6; input validation refinement approved 2026-11-25).** Migrations #8 to #11 are written; the live check on 2026-11-25 shows all of them present (0 failures, 0 warnings). Not committed. **Not ready for public deployment: ADR-054 rate limiting is still outstanding.** See the Checkpoint 6 section. |
 | M6 — Balances + settlement plan | ✅ **Complete locally (close-out 2026-11-26; ADR-065).** Display-only suggested payments in the Balances tab. No database or migration change. Not committed. |
 | M7 — Repayment tracking | 🟡 **Checkpoint 1 complete (ADR-066 approved). Checkpoint 2 (database) applied live by you and verified. Checkpoint 3 (core ledger and services) BUILT AND TESTED LOCALLY, nothing committed. Checkpoints 4 to 6 not started.** Full design: `docs/M7_REPAYMENTS_DESIGN.md`. |
-| M8 — Dashboard, activity feed, basic budgets | Not started |
+| M8 — Complete financial management (revised; see `ROADMAP_AND_M8_PROPOSAL.md`) | Proposal only; awaiting your decisions D1 to D10. Not started. (Old scope: dashboard, activity feed, basic budgets; the activity feed moves to M10.) |
 | M9 — Web layouts, dark mode, polish | Not started |
 | M10 — Hardening + live deployment | Not started |
 
@@ -1288,11 +1288,11 @@ Today `create_invite` builds the token inside the database, stores **only its SH
 
 **Checkpoints:** 2 database (migration #12: three tables, state and reversal machines, helpers, the balance split, the pending-item guard, ten functions, database tests; no app code); 3 core ledger module and services (no screens); 4 screens; 5 browser and regression; 6 close-out. Checkpoint 2 starts only on your go-ahead. ADR-054 rate limiting is not part of M7 and remains mandatory before public deployment.
 
-**Checkpoint 2 (2026-11-26) BUILT AND TESTED LOCALLY: the repayment database (migration #12 NOT applied live; nothing committed).** No application code, no UI, no UPI, no notifications, no rate limiting. M1 and migrations #1 to #11 are unchanged.
+**Checkpoint 2 (2026-11-26) BUILT AND TESTED LOCALLY: the repayment database (at the time of writing migration #12 was not yet applied; it has since been applied live by the owner and verified).** No application code, no UI, no UPI, no notifications, no rate limiting. M1 and migrations #1 to #11 are unchanged.
 - **Migration #12 (`supabase/migrations/20261126000000_repayments.sql`):** three tables (`repayments`, `repayment_reversals`, `repayment_events`), row-level security (active members read; nobody writes directly), four repayment states only, ten callable functions (`create_repayment`, `confirm_repayment`, `reject_repayment`, `cancel_repayment`, `request_reversal`, `respond_reversal`, `withdraw_reversal`, `remind_reversal`, `propose_override`, `decide_override`), sixteen internal helpers and trigger functions, `member_net_minor` replaced (same signature and privileges; now the M5 expense net plus confirmed, unreversed repayments), `trip_member_balances` recreated with `sent_minor` and `received_minor`, and a guard on leaving and removal (`repayment_pending`).
 - **Rules enforced twice (function and trigger, and in places a third time):** pending repayments reserve capacity globally per payer and per receiver and never change a balance; capacity is rechecked at confirmation; archived trips refuse recording, reminders, reversal requests and override proposals but allow resolving open items; strict guest-proxy rules R1 to R4b; no admin acts on both sides; `requested_for` is one of the two parties and immutable; the only executable override category is `counterparty_unresponsive` (14 days, two reminders, a second independent admin who is not a participant and not the proposer); `counterparty_account_inaccessible` does not appear in any constraint, function or test of success.
 - **Tests:** `supabase/tests/repayments.test.ts` (65 tests); the four existing allow-list tests updated with the ten new function names. Full database suite: **540 tests pass** (12 files; 475 existing plus the 65 new). **Mutation checks: 26 deliberate breaks of the critical authorization, capacity, state-transition, balance and override rules, all caught** (two survivors in the first pass led to a stronger test and a second-layer mutation; the migration was restored byte for byte after every run).
-- **Live probe:** `scripts/verify-supabase.ts` now probes the ten functions, the helpers and the three tables; against the live project (migration #12 not applied) it reports 0 failures and 17 warnings, all "not applied yet".
+- **Live probe:** `scripts/verify-supabase.ts` now probes the ten functions, the helpers and the three tables; against the live project BEFORE migration #12 was applied it reported 0 failures and 17 warnings, all "not applied yet"; after the owner applied it live it reports 0 failures and 0 warnings.
 - **Apply later:** `docs/SUPABASE_SETUP.md` Step 17 (run the file in the SQL Editor, safe to re-run; read-only checks a to g).
 - **Deviations and additions (all recorded in design section 22):** `request_reversal` takes an optional `p_requested_for`; two extra trigger-level codes; an audit-consistency trigger on events; the reversal "apply" step writes its own event; the test "a proxy who becomes eligible between proposal and approval blocks the override" is not applicable under V1 and was replaced by an approval-time re-evaluation test.
 - **Known limitations:** PGlite runs one session, so real parallel races are not produced locally (lock order is checked structurally and by mutation; a real two-session race check is a manual step for Checkpoint 6); a guest counterparty with no eligible proxy has no resolution path (accepted); a mistaken repayment involving someone who left cannot be corrected (Rule I-1); ADR-054 rate limiting is still not implemented.
@@ -1384,3 +1384,145 @@ Neutral dark theme (#101010 / #1C1C1C / #272727; forest-green fills, sage text/i
 - Real legal, privacy and contact content (the information pages are placeholders).
 - M7 Checkpoint 4 and subsequent checkpoints.
 - Production deployment requirements.
+
+## M7 Checkpoint 4: repayment screens (implemented locally; nothing committed; Checkpoints 5 and 6 not started)
+
+**Scope:** screens and interactions only. Uses the ten database functions through the Checkpoint 3 services. No change to migrations #1-#12, database functions, M1 `balances.ts`, M6 `planSettlement`, the M7 ledger or the services' logic, and no new dependency. Migration #12 was already applied to the live database (owner, Step 17, seven read-only checks passed, `verify:supabase` 0 failures and 0 warnings); it is not re-applied.
+
+| Area | What was built |
+|---|---|
+| Balances tab | "Record a payment" (plain wording: it records a payment already made outside TripMate), "Payments to confirm", the unchanged member balances and suggested payments, and "Payment history". Wording updated to say confirmed payments count. |
+| Suggested payments | "Record payment" on my outgoing suggestion (pre-fills receiver and amount); "awaiting confirmation" information beside suggestions, never deducted. |
+| Record form | Payer (self; an admin may also pick a guest, R1), receiver, amount (existing money field), method label, optional 200-character note, a labelled capacity PREVIEW, one id per form (safe retry), double-tap guard, refusal messages including the real maximum. |
+| Confirmation | Confirm receipt, Reject (optional reason) and Cancel, each behind a dialog; guest proxy shown ("for Gita"); stale and simultaneous answers refused cleanly. |
+| Badge | Count on the Balances tab and on the trip page: only items the person can decide. |
+| History and detail | Cards with direction, amount, status chip (words + symbol, never colour alone), date, note; detail screen with who did what (the person who acted AND the person they acted for) and the stored event history. |
+| Corrections | Request, agree, decline, withdraw, remind (24-hour spacing), propose and approve/refuse the two-admin override; wait and reminder evidence shown from stored timestamps; `counterparty_unresponsive` is the only reason; nothing changes in a balance until a correction is applied. |
+| Archived trips | No new payment, reminder, correction or override; already-open items can still be answered. |
+
+**Core (pure, tested):** `repaymentActions.ts` (who is offered what, the badge count, override evidence), `repaymentView.ts` (labels and history sentences).
+
+**Tests:** core 790 (58 new), app 459, API 17; type-checks clean. New browser scenario U (115 checks: recording from a suggestion and outside the plan, validation, capacity refusal, double tap, lost-reply retry, confirm/reject/cancel, stale refusal, guest proxies R1-R3, badge, history, corrections, override, archived, loading/error/retry, Insights unchanged, every screen in four looks). Re-run and passing after the changes: E 34, K 92, M 133, P 48, Q 55, R 121, S 92, T 10. Not re-run: D, L, N, O and the earlier setup/account/trip scenarios, and no whole-suite run (Checkpoint 5). Database suite not re-run (no database change).
+
+**Found and fixed while testing:** (1) a correction request's success handler never ran because the form unmounted when the lists refreshed (now uses the promise form); (2) a fading dialog stayed on screen when its payment disappeared from the list (action dialogs no longer fade).
+
+**Limits:** browser (react-native-web) only; native Android and iOS were not run. The browser checks use a fake database that mirrors migration #12's rules, so they prove the app against those rules, not the live database. Real-device keyboard behaviour, live Supabase checks, the two-session race check, remain pending (Checkpoint 6); migration #12 itself is already live. The public landing page still says repayment recording is "coming next", which is now out of date and is listed for a decision.
+
+## M7 Checkpoint 5: integration and regression (implemented locally; nothing committed; Checkpoint 6 not started)
+
+**Status correction:** migration #12 was applied to live Supabase in Checkpoint 2. Step 17 of `SUPABASE_SETUP.md` was completed (seven read-only checks; `verify:supabase` 0 failures, 0 warnings). It is not to be re-applied.
+
+**Changes:**
+- **Pending amounts beside suggestions:** shown as a separate, uncapped figure ("Separate: ₹4,500 in recorded repayments awaiting confirmation between these members"), with a note that pending amounts do not reduce balances and suggestions use confirmed information only. Settlement algorithm and calculations unchanged.
+- **Complete reads of repayments, corrections and history:** the expense paging logic moved into a shared helper (`lib/pagedRead.ts`) and is reused for repayment reads. Exact totals on every page, no early stop, no repeated row, a failed page fails the whole read, and a change during reading starts the read again. The history card states its total so a truncated list cannot pass as complete.
+- **Dependency investigation:** `npm ci` fails on the committed lock file (missing `@emnapi/core` and `@emnapi/runtime` at `2.0.0-beta.2`). The pending TypeScript change is not the cause. Proposed correction only, in `docs/DEPENDENCY_LOCKFILE_PROPOSAL.md`; nothing applied.
+
+**Integration tests added (real Postgres engine, 8 tests):** pending capacity with new expenses; delete then restore while a payment is pending; a deletion after confirmation reversing the balance direction; an edit that raises a debt; the full lifecycle from a suggestion (cancel, reject, confirm); an applied correction restoring the balance exactly with the original record intact; leaving blocked while pending; archived-trip behaviour.
+
+**Browser checks:** scenario V (more than 1,000 payments and corrections: complete reads, pending items found on the second page, error and retry when a later page fails) 8/8. Scenario U 115/115. The member-removal scenario gained a check for the `repayment_pending` refusal. The earlier outdated assertion about "no payment recording controls" now tests for payment-processing controls only.
+
+**Results:**
+- Unit: core 790, app 470, API 17, database 548 passing. Type-checks clean.
+- Browser, full suite (fake backend): 1,376 passed, 0 failed, no crashes. Includes the previously skipped D, L, N and O and the earlier setup, account, trip, detail, edit and date scenarios. This supersedes the earlier full run that had six outdated-assertion failures.
+
+**Limits:** browser tests use a fake database that mirrors migration #12's rules; they are not live verification. Native Android and iOS not run. Paged reads are detection, not a single database snapshot (recorded with the expense item below).
+
+**Production-readiness items (still pending):**
+1. Consistent snapshot for multi-request reads (expenses, repayments, corrections, history). Offset pagination across requests does not guarantee one snapshot. Evaluate before public deployment.
+2. Live Supabase verification of paged reads with a large dataset.
+3. Live end-to-end repayment checks and the two-session race check (Checkpoint 6).
+4. Dependency lock-file completion (see `DEPENDENCY_LOCKFILE_PROPOSAL.md`), awaiting approval.
+5. Profile photos (architecture approval), ADR-054 rate limiting, real legal and contact content, production deployment requirements.
+6. The public landing page still says repayment recording is "coming next"; this is out of date now that migration #12 is live and needs a decision.
+
+## M7 Checkpoint 6: live verification and close-out (status: PARTLY DONE; M7 NOT closed)
+
+**Verified:**
+- `npm run verify:supabase` against the live project (read-only): **63 checks, 0 failures, 0 warnings.** Covers the ten repayment functions, the helpers, the three repayment tables, and that signed-out visitors are denied everything.
+
+**Prepared, NOT performed (needs your test accounts and devices):**
+- Live step-by-step checklist with expected amounts: `docs/M7_LIVE_VERIFICATION_CHECKLIST.md` (sections A to N).
+- Native-device checklist: `docs/M7_NATIVE_DEVICE_CHECKLIST.md`. No Android or iOS runtime verification has been run.
+- Two-session concurrency cases M1 to M5 are written up in the checklist (section M). They need two real signed-in sessions; I cannot run genuine simultaneous authenticated requests, and sequential requests do not count as concurrency evidence. Not run.
+
+**Not done, deliberately:**
+- Live pagination with a dataset over 1,000 rows: not run; needs your approval to create records. Pagination is verified by unit tests and the browser fake only.
+- Landing-page wording update: deferred, because the live repayment checks have not passed (per the checkpoint's instruction).
+- Dependency lock-file correction: proposed only in `docs/DEPENDENCY_LOCKFILE_PROPOSAL.md`; no package file or lock file changed.
+
+**Recorded as outstanding:**
+- Live end-to-end checklist results (A to L), two-session results (M), live pagination (N).
+- Consistent-snapshot evaluation for multi-request reads (production-readiness).
+- Native-device verification, Android and iOS.
+- Dependency lock-file correction (awaiting approval).
+- Profile-photo architecture and implementation; ADR-054 rate limiting; legal, privacy and contact content; production deployment requirements.
+
+**M7 readiness:** not ready for closure. The checklists are the mandatory remaining work; M7 can be closed once you report PASS on the live checklist and the two-session cases, and a decision is made on the snapshot item.
+
+## M7 Checkpoint 6: checklist corrections and opt-in live script (no live writes performed; M7 NOT closed)
+
+**Correction to the entry above:** the live checklist is now restructured into six isolated scenarios with exact amounts (Test A, Test B, Test C, guest Test G). The earlier numbering (sections A to N) and its arithmetic are superseded.
+
+**Added:**
+- `docs/M7_LIVE_VERIFICATION_CHECKLIST.md`: scenarios 1 to 6 with exact expected nets, plus a quick-reference table of nets after each confirmed step. Scenario 3 isolates the pending-payment guard from the balance guard (the payer's net is zero while the payment is still pending).
+- `docs/M7_NATIVE_DEVICE_CHECKLIST.md`: separate Android and iOS columns; keyboard checks only on screens where the bar is visible; the record form checked for no bar above the keyboard; unavailable devices recorded as NOT RUN.
+- `scripts/live-m7-verify.ts` (opt-in, NOT run): `pagination` mode (read-only, default page size 2) and `concurrency` mode (writes only with `M7_LIVE_WRITES=yes`). Refuses secret or service-role keys, refuses trips not named "ZZ Test M7", never prints passwords. Concurrency cases M1 to M5 use separate authenticated sessions; same-account windows are used where the database allows only one account to act. Type-checked; not executed against the live project.
+
+**Verified:** `npm run verify:supabase`, live, read-only: 63 checks, 0 failures, 0 warnings.
+
+**Not performed:** live repayment steps; two-session races; live pagination; native devices; landing-page wording update (deferred until the live repayment checks pass).
+
+**Outstanding:** the items listed in the previous Checkpoint 6 entry, plus the consistent-snapshot evaluation (recorded as deferred from M7 to production readiness, mandatory before public deployment).
+
+## M7 Checkpoint 6: preparation, dependency lock fix and opt-in live tooling (no live writes performed; M7 NOT closed)
+
+**Dependency lock file: APPLIED (working tree, uncommitted).** The `@emnapi/core` and `@emnapi/runtime` (2.0.0-beta.2) entries and npm's peer flags are added. No manifest, no dependency version and no unrelated change. The owner's pending root TypeScript change remains in the working tree and is not part of the commit candidate. Clean normal `npm ci` (exit 0) verified for the committed baseline and for the working tree, in isolated copies that contain the migrations folder; type-checks clean; unit tests match the earlier counts. Commit candidate: `docs/lockfile-commit-candidate.patch` (53 changed lines), to be committed separately when you approve. Details: `docs/DEPENDENCY_LOCKFILE_PROPOSAL.md`.
+
+**Checklists corrected:** `docs/M7_LIVE_VERIFICATION_CHECKLIST.md` (Test A/B/C naming; scenario 1 steps 1.13 to 1.16 with exact nets; scenario 2 rebuilt so Test C is admin and both the admin-cannot-decide-own-recording rule and the ordinary-member-with-debt rule are tested with valid capacity; scenario 4 races on fresh trips with explicit starting states; scenario 5 with a pending payment made before archiving). `docs/M7_LIVE_RUN_INSTRUCTIONS.md` gives the PowerShell commands (hidden password prompts, no secrets in files, clearing afterwards). `docs/M7_NATIVE_DEVICE_CHECKLIST.md` unchanged from the prior correction.
+
+**Live script reviewed and rewritten:** `scripts/live-m7-verify.ts`.
+- `pagination`: read-only; real multi-page requests (default 2 rows); compares IDs, exact counts, duplicates and order with one unpaged read, for expenses, payers, shares, repayments, reversals and events.
+- `race 1..5`: each on its own fresh, empty trip; builds the same starting state; checks final balances, stored statuses and zero-sum. Requires `M7_LIVE_WRITES=yes` and `M7_CONFIRM_TRIP_ID` equal to the trip id.
+- Safety: publishable key only (refuses secret, service-role and JWT keys before any request); trip must be readable by Test A, created by Test A, named "ZZ Test M7…", and empty before a race; Test A must be an active admin; passwords from environment only, never printed.
+- Type-checked; safety refusals verified without any network request. **Not run against the live project.**
+
+**Still NOT run:** live repayment checklist (scenarios 1 to 5); races; live pagination; Android and iOS devices; landing-page wording (deferred until the live checks pass).
+
+**Outstanding:** consistent-snapshot evaluation (deferred from M7 to production readiness, mandatory before public deployment); commit of the lock correction (awaiting your approval); the root TypeScript decision; profile photos; ADR-054; legal and contact content; deployment requirements.
+
+## M7 Checkpoint 6: lock-file commit and race 4 correction (no live check performed yet)
+- **Committed locally (not pushed):** `6aa83b6` "Fix npm lockfile for reproducible clean installations". Only `package-lock.json`: the `@emnapi/core` and `@emnapi/runtime` entries and npm's peer metadata. Staged diff verified line-for-line against `docs/lockfile-commit-candidate.patch`. The TypeScript change and the test worker-limit change are not in this commit and remain uncommitted in the working tree.
+- **Race 4 replaced** in `scripts/live-m7-verify.ts`: the edit now excludes B from the split while A confirms B's pending payment. Expected outcomes: edit first (confirmation refused, payment pending, A +600 / B 0 / C −600) or confirm first (confirmation applied, edit accepted, A +200 / B +400 / C −600). Type-checked; not run live.
+- **Pagination:** a table with too few rows to span several pages is now reported as NOT VERIFIED and counts as a failure.
+
+## M7 live verification: user-reported PASS results (stages 1 to 6)
+Performed by the project owner against the live Supabase project, using dedicated test accounts and disposable trips. Recorded here as **user-reported live PASS**; they were not re-run by the assistant.
+- Stage 1: account creation and authentication: PASS
+- Stage 2: trip creation, invitations and member approval: PASS
+- Stage 3: repayment recording, confirmation, rejection, cancellation, history, balances and Insights: PASS
+- Stage 4: corrections, acknowledgement, decline, withdrawal and reminder restrictions: PASS
+- Stage 5: guest-proxy recording and confirmation permissions: PASS
+- Stage 6: membership restrictions, repayment capacity revalidation, leaving, removal, archive and restore: PASS
+
+**Still outstanding:** live pagination; five genuine two-session races; native-device verification of the corrected layouts; consistent-snapshot evaluation (production readiness); landing-page repayment wording; final M7 close-out.
+**Native finding (Android):** the browser simulations passed but a real phone showed amounts, dates and status labels overflowing cards and a crowded Balances screen. Addressed in the Repayments tab and layout round that follows.
+
+## M7 Checkpoint 6: Repayments tab, simplified Balances and mobile layout fixes (UI refinement; M7 NOT closed)
+Triggered by real Android findings (amounts, dates and status labels overflowing cards; crowded Balances). No database, migration, financial or ledger change.
+
+**Navigation:** trip tabs are now Expenses | Balances | Repayments | Insights (animated underline; the four tabs wrap two by two when they cannot fit). The action badge moved from Balances to Repayments; the trip overview link opens Repayments. Bottom navigation unchanged.
+**Balances:** member balances, My Suggested Payments, Everyone's Payments, one shared "Awaiting confirmation" explanation, and a compact Repayments shortcut (Record repayment, View repayments, action count). History and confirm lists were removed from it.
+**Repayments tab:** Record repayment (existing form), a "Needs your response" summary (confirmations, corrections, override decisions: same ADR-069 count), and an animated Pending | Confirmed | Rejected | Cancelled filter (sliding pill measured from real layout, wraps at extreme widths, reduced motion respected, exact counts, display only). Pending is grouped into needs my response / waiting for someone else / other. Opening a payment keeps the filter in the address (`?status=`), so Back returns to the same list. Default is Pending.
+**Corrections:** key-value rows drop the value under its label when narrow; status and date stack; open correction (and an applied one) shown first, older closed ones under "Earlier corrections (n)"; wording now says the original repayment continues to count until the correction is applied.
+**Layout fixes:** cards, chips, amounts, buttons and key-values wrap or shrink inside their parent (minWidth 0, wrapping rows, long names break); settlement lines put the amount on its own line.
+**Sole admin and guests:** database rules R1 to R4b were read, not changed. New `confirmationRoute` preview and notes explain when an independent admin is required, offering only valid routes (make another uninvolved member an admin; invite the guest to claim their spot; cancel). **Mismatch found:** the client hides "request a correction for a guest" from an admin who confirmed the payment; the database's R4a check does not exclude the confirmer. The UI is stricter (safe); reported, not changed.
+**Tests:** core 800 (10 new), app 470, type-checks clean. Browser scenario U 203/203 (85 new checks on tabs, filters, groups, navigation, balance refresh, sole-admin cases, per-card bounds at 320/360/390 and a 1.4x large-text stand-in, light and dark). Browser simulation only, NOT native.
+**Still outstanding:** live pagination; five two-session races; native verification of the corrected layouts; consistent-snapshot evaluation; landing-page wording; M7 close-out. Nothing committed.
+
+## M7 close-out preparation, guest-correction defect, roadmap and M8 proposal (feature-batch method adopted)
+- **Method:** work moves to feature batches with one architecture proposal per batch, focused tests while building, one broad regression at the batch boundary, documentation updated in the same change (see `ROADMAP_AND_M8_PROPOSAL.md`, section 1).
+- **Guest-correction mismatch resolved (ADR-070):** a genuine database authorisation gap (an admin who confirmed for the guest receiver could act for the guest payer on a correction). Fixed forward in migration #13, written and tested locally (4 new database tests, mutation-checked; repayments file 77/77; security audit 25/25). **Not applied live yet.** The UI preview now follows the database. Migration #12 untouched.
+- **Landing page:** the "coming next" line was replaced with the real feature wording (record a repayment, the other person confirms, TripMate never moves money).
+- **Tests this round:** core 801, app 470, type-checks clean, repayments database file 77/77, security audit 25/25. Browser re-run of the website scenario recorded below.
+- **Docs added:** `M7_CLOSEOUT.md` (evidence table and one consolidated verification pass), `ROADMAP_AND_M8_PROPOSAL.md` (revised roadmap M8 to M13, readiness assessment, consolidated M8 architecture, navigation, dependencies and free tier, test plan, decisions D1 to D10).
+- **Still OPEN for M7:** apply migration #13 live; live pagination; five races; native verification; final close-out. M8 production work has NOT started.

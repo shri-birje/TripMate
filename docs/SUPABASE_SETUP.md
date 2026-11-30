@@ -249,7 +249,7 @@ Run `supabase/migrations/20261125000000_expense_split_methods.sql` in the SQL Ed
 
 ## Step 17 - Repayments and reversals (M7 Checkpoint 2): migration 20261126000000
 
-**Do this only when you decide to apply it. Nothing in the app uses repayments yet (Checkpoint 3 and 4), so applying it changes nothing you can see, apart from the balances function gaining two columns.** The migration is safe to run again; leave the file as it is.
+**Status: DONE on the live project. Migration #12 was applied, all seven read-only checks passed, and `npm run verify:supabase` reported 0 failures and 0 warnings. Do not apply it again.** The steps below are kept for a fresh project. The migration is safe to run again; leave the file as it is.
 
 **What it does:** adds the tables `repayments`, `repayment_reversals` and `repayment_events`; ten functions (`create_repayment`, `confirm_repayment`, `reject_repayment`, `cancel_repayment`, `request_reversal`, `respond_reversal`, `withdraw_reversal`, `remind_reversal`, `propose_override`, `decide_override`); the helper functions and triggers; replaces ONE existing function (`member_net_minor`, same signature, same privileges, so the balance protections of ADR-047 and Rule I-1 keep working); and recreates `trip_member_balances` with two extra columns (`sent_minor`, `received_minor`; the app reads columns by name, so the Balances screen keeps working). It does not change migrations 1 to 11 and does not touch your data.
 
@@ -314,8 +314,8 @@ Run `supabase/migrations/20261125000000_expense_split_methods.sql` in the SQL Ed
           has_table_privilege('anon', 'public.repayments', 'SELECT') as signed_out_can_read;
    ```
 
-4. Confirm that the existing app still works: open a trip's Balances tab; the balances and the suggested payments look exactly as before (no repayment exists yet, so nothing changes).
-5. **A real two-session race check is NOT run by the project's automated tests** (the local test engine has a single session). It can only be checked on the live project, and only once the screens (Checkpoint 4) exist; it is planned for Checkpoint 6.
+4. Confirm that the existing app still works: open a trip's Balances tab; the balances and the suggested payments look exactly as before when no repayment exists. The repayment screens (Checkpoint 4) now use these functions.
+5. **A real two-session race check is NOT run by the project's automated tests** (the local test engine has a single session). It can only be checked on the live project, and the screens (Checkpoint 4) now exist; it is planned for Checkpoint 6, together with the live end-to-end repayment check.
 
 If something fails, do not edit the migration: tell me which query gave a different result and I will fix it with a new forward migration.
 

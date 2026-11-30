@@ -660,7 +660,7 @@ Nothing else changed. No code, tests, migrations, database functions or live Sup
 
 ---
 
-## 22. Checkpoint 2 implementation notes (built and tested locally; migration #12 NOT applied live)
+## 22. Checkpoint 2 implementation notes (built and tested locally; migration #12 since applied live and verified)
 
 The database part of this design is implemented in `supabase/migrations/20261126000000_repayments.sql`. Everything in sections 3 to 14 is implemented as written. The differences and additions below are the only places where the build differs from, or adds to, the design text. None changes an approved decision.
 
@@ -675,4 +675,4 @@ The database part of this design is implemented in `supabase/migrations/20261126
 | 7 | The test "a proxy who becomes eligible between the override proposal and the approval blocks the override" is **not applicable under V1**: only an account-holder counterparty can be overridden, and the proxy route never applies to one. It is replaced by an approval-time re-evaluation test (the counterparty stops being an account holder, simulated as owner; approval is refused with `override_not_eligible`). | `counterparty_account_inaccessible` is deferred. |
 | 8 | `decide_override` with `refuse` does not re-evaluate the evidence (only approval does). | A refusal changes no balance. |
 
-**Verification:** 65 new database tests; the full database suite (540 tests) passes; 26 mutation checks of the critical rules are all caught; the live probe reports 0 failures and 17 warnings (all "not applied yet"). **Not yet done:** applying migration #12 live (you do this, Step 17 of `SUPABASE_SETUP.md`), Checkpoints 3 to 6, and a real two-session race check.
+**Verification:** 65 new database tests; the full database suite (540 tests) passes; 26 mutation checks of the critical rules are all caught; the live probe reports 0 failures and 17 warnings (all "not applied yet"). **Since then:** migration #12 was applied live by the owner and verified (Step 17 of `SUPABASE_SETUP.md`: seven read-only checks, `verify:supabase` 0 failures and 0 warnings). **Still pending:** live end-to-end repayment verification and a real two-session race check (Checkpoint 6).

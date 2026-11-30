@@ -1,10 +1,12 @@
 import { useRouter } from 'expo-router';
-import { View } from 'react-native';
+import { useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { WHY_CONFIRM_NOTE, payerOptions, whenLabel, type ActionItem, type Repayment, type TripDetails, type WaitingItem } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
+import { Icon } from '../../components/Icon';
 import { formatMoney } from '../../lib/format';
 import { useTheme } from '../../theme/ThemeProvider';
 import { radius, spacing } from '../../theme/tokens';
@@ -33,15 +35,12 @@ export function RecordRepaymentCard({ details }: { details: TripDetails }) {
   const can = payerOptions({ details, userId }).length > 0;
   return (
     <Card testID="record-repayment-card">
-      <AppText variant="heading">Record a repayment</AppText>
-      <AppText testID="record-repayment-text">Record money you have already paid outside TripMate.</AppText>
       {can ? (
         <Button testID="repayment-record" label="Record repayment" onPress={() => router.push(`/trips/${details.trip.id}/repayments/new`)} />
-      ) : (
-        <AppText variant="small" tone="secondary" testID="repayment-record-note">
-          {details.trip.status === 'archived' ? 'This trip is archived, so new payments can\'t be recorded. Payments already waiting can still be answered.' : 'Only people on the trip can record payments.'}
-        </AppText>
-      )}
+      ) : null}
+      <AppText variant="small" tone="secondary" testID={can ? 'record-repayment-text' : 'repayment-record-note'}>
+        {can ? 'Record money you have already paid outside TripMate.' : details.trip.status === 'archived' ? "This trip is archived, so new payments can't be recorded. Payments already waiting can still be answered." : 'Only people on the trip can record payments.'}
+      </AppText>
     </Card>
   );
 }
@@ -59,6 +58,7 @@ const KIND_LABEL: Record<ActionItem['kind'], string> = {
 export function PaymentsToConfirmCard({ details }: { details: TripDetails }) {
   const router = useRouter();
   const { colors } = useTheme();
+  const [why, setWhy] = useState(false);
   const name = useNameOf(details);
   const { items, count, isPending, error, repayments, reversals } = usePaymentsToConfirm(details);
   const byId = new Map((repayments.data ?? []).map((r) => [r.id, r]));
@@ -66,15 +66,28 @@ export function PaymentsToConfirmCard({ details }: { details: TripDetails }) {
 
   return (
     <Card tone="strong" accent testID="payments-to-confirm">
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-        <AppText variant="heading" style={{ flex: 1, minWidth: 0 }}>
-          Needs your response
-        </AppText>
-        <CountBadge count={count} testID="payments-to-confirm-badge" />
-      </View>
-      <AppText variant="small" tone="secondary" testID="payments-why-confirm">
-        {`Only things you can answer are counted here: payments to confirm or reject, corrections to answer, and admin overrides to decide. ${WHY_CONFIRM_NOTE}`}
-      </AppText>
+      {(count > 0 || !items || items.waitingForOthers.length > 0) && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+          <AppText variant="heading" style={{ flex: 1, minWidth: 0 }}>
+            {count > 0 || !items ? 'Needs your response' : 'Waiting on others'}
+          </AppText>
+          <CountBadge count={count} testID="payments-to-confirm-badge" />
+        </View>
+      )}
+      {items && items.toAnswer.length > 0 && (
+        <View style={{ gap: spacing.xs }}>
+          <Pressable testID="payments-why-toggle" onPress={() => setWhy((v) => !v)} role="button" aria-expanded={why} style={{ minHeight: 32, justifyContent: 'center' }}>
+            <AppText variant="small" tone="brand" style={{ fontWeight: '600' }}>
+              {why ? 'Hide: why does this need confirming?' : 'Why does this need confirming?'}
+            </AppText>
+          </Pressable>
+          {why && (
+            <AppText variant="small" tone="secondary" testID="payments-why-confirm">
+              {WHY_CONFIRM_NOTE}
+            </AppText>
+          )}
+        </View>
+      )}
 
       {isPending && (
         <AppText tone="secondary" testID="payments-loading">
@@ -100,7 +113,12 @@ export function PaymentsToConfirmCard({ details }: { details: TripDetails }) {
       )}
 
       {items && items.toAnswer.length === 0 && (
-        <AppText testID="payments-none">Nothing is waiting for you.</AppText>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+          <Icon name="check" color={colors.statusOkOnSurface} size={20} />
+          <AppText testID="payments-none" style={{ flex: 1, minWidth: 0, fontWeight: '600' }}>
+            You&apos;re all caught up.
+          </AppText>
+        </View>
       )}
       {items && items.toAnswer.length > 0 && (
         <View style={{ gap: spacing.sm }} testID="payments-to-answer">

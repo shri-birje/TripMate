@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { groupTripsByPhase, type Trip } from '@tripmate/core';
+import { groupTripsByPhase, tripsForHomeFilter, type HomeFilter, type Trip } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
@@ -17,22 +17,23 @@ import { todayIso } from '../../lib/today';
 import { useTheme } from '../../theme/ThemeProvider';
 import { radius, spacing } from '../../theme/tokens';
 
-type Phase = 'completed' | 'ongoing' | 'upcoming';
-// Completed | Ongoing | Upcoming: Ongoing sits in the middle and is selected first.
+type Phase = HomeFilter;
+// All | Completed | Ongoing | Upcoming: All is selected first and lists every trip that is not archived.
 const TABS: { value: Phase; label: string }[] = [
+  { value: 'all', label: 'All' },
   { value: 'completed', label: 'Completed' },
   { value: 'ongoing', label: 'Ongoing' },
   { value: 'upcoming', label: 'Upcoming' },
 ];
-const EMPTY: Record<Phase, { title: string; hint: string }> = {
+const EMPTY: Record<Exclude<Phase, 'all'>, { title: string; hint: string }> = {
   ongoing: { title: 'Nothing under way right now', hint: 'Trips whose dates include today appear here.' },
   upcoming: { title: 'No trips planned yet', hint: 'Trips that start later appear here.' },
   completed: { title: 'No finished trips yet', hint: 'Trips whose end date has passed appear here.' },
 };
 
 /**
- * Home: a greeting, a search shortcut, and the person's trips by status. The status tabs read Completed | Ongoing | Upcoming
- * (Ongoing selected first). Archived trips live on their own screen (bottom navigation), so they never appear here.
+ * Home: a greeting, a search shortcut, and the person's trips by status. The status tabs read All | Completed | Ongoing | Upcoming
+ * (All selected first). Archived trips live on their own screen (bottom navigation), so they never appear here.
  */
 export default function HomeScreen() {
   const router = useRouter();
@@ -41,11 +42,12 @@ export default function HomeScreen() {
   const { data: profile, isPending: profileLoading } = useProfile();
   const { data: trips, isPending, error, refetch, isFetching } = useTrips();
   const firstName = profile?.displayName.split(' ')[0];
-  const [phase, setPhase] = useState<Phase>('ongoing');
+  const [phase, setPhase] = useState<Phase>('all');
 
   const groups = useMemo(() => (trips ? groupTripsByPhase(trips, todayIso()) : null), [trips]);
   const visibleCount = groups ? groups.ongoing.length + groups.upcoming.length + groups.completed.length : 0;
-  const shown: Trip[] = groups ? groups[phase] : [];
+  const shown: Trip[] = groups ? tripsForHomeFilter(groups, phase) : [];
+  const countOf = (f: Phase) => (groups ? tripsForHomeFilter(groups, f).length : 0);
   const newTrip = () => router.push('/trips/new');
   const openTrip = (tripId: string) => router.push(`/trips/${tripId}`);
 
@@ -104,7 +106,7 @@ export default function HomeScreen() {
           <UnderlineTabs
             label="Trip status"
             testIDPrefix="status"
-            options={TABS.map((t) => ({ ...t, accessibilityLabel: `${t.label}, ${groups[t.value].length}` }))}
+            options={TABS.map((t) => ({ ...t, accessibilityLabel: `${t.label}, ${countOf(t.value)}` }))}
             value={phase}
             onChange={setPhase}
           />
@@ -113,9 +115,9 @@ export default function HomeScreen() {
               {shown.length === 0 ? (
                 <Card>
                   <AppText variant="heading" testID={`empty-${phase}`}>
-                    {EMPTY[phase].title}
+                    {phase === 'all' ? EMPTY.ongoing.title : EMPTY[phase].title}
                   </AppText>
-                  <AppText tone="secondary">{EMPTY[phase].hint}</AppText>
+                  <AppText tone="secondary">{phase === 'all' ? EMPTY.ongoing.hint : EMPTY[phase].hint}</AppText>
                 </Card>
               ) : (
                 shown.map((t) => (

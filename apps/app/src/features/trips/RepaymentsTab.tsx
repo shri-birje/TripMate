@@ -20,12 +20,6 @@ const EMPTY: Record<RepaymentState, string> = {
   cancelled: 'No payments have been cancelled.',
 };
 
-const EXPLAIN: Record<RepaymentState, string> = {
-  pending: "Waiting for the person who was paid. These don't change anyone's balance yet.",
-  confirmed: 'These count in the balances, unless a correction has been applied to them.',
-  rejected: "The person who was paid said they didn't receive these. They don't change any balance.",
-  cancelled: "Taken back by the person who recorded or paid them. They don't change any balance.",
-};
 
 /** A short fade when the list changes (about 160 ms; none when the person has asked for reduced motion). */
 function Fade({ id, children }: { id: string; children: ReactNode }) {
@@ -70,12 +64,7 @@ export function RepaymentsTab({ details, initialFilter }: { details: TripDetails
       <PaymentsToConfirmCard details={details} />
 
       <Card testID="repayment-history-card">
-        <View style={{ gap: 2 }}>
-          <AppText variant="heading">All payments</AppText>
-          <AppText variant="small" tone="secondary">
-            Payments people made outside TripMate and recorded here. Choosing a filter only changes what you see.
-          </AppText>
-        </View>
+        <AppText variant="heading">All payments</AppText>
         <SlidingSegments<RepaymentState>
           label="Payment status"
           testIDPrefix="repayment-filter"
@@ -109,9 +98,6 @@ export function RepaymentsTab({ details, initialFilter }: { details: TripDetails
 
         {ready && (
           <Fade id={filter}>
-            <AppText variant="small" tone="secondary" testID="repayment-filter-explain">
-              {EXPLAIN[filter]}
-            </AppText>
             {list.length > 0 && (
               <AppText variant="small" tone="secondary" testID="repayment-history-count">
                 {`${list.length.toLocaleString('en-IN')} ${list.length === 1 ? 'payment' : 'payments'} recorded on this trip`}

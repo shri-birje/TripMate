@@ -24,6 +24,8 @@ export function navPlan(pathname: string): NavPlan {
   if (/^\/trips\/[^/]+\/expenses$/.test(path)) return { visible: true, active: 'home' };
   // an expense's own page is a reading screen; its forms (new, edit) and the trip edit form are full-screen
   if (/^\/trips\/[^/]+\/expenses\/(?!new$)[^/]+$/.test(path)) return { visible: true, active: 'home' };
+  // a payment's own page is a reading screen too; recording a payment (repayments/new) is a full-screen form
+  if (/^\/trips\/[^/]+\/repayments\/(?!new$)[^/]+$/.test(path)) return { visible: true, active: 'home' };
   if (/^\/trips\/.+/.test(path)) return { visible: false, active: 'home' };
   return { visible: false, active: null };
 }

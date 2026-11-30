@@ -9,32 +9,46 @@ const B = '00000000-0000-4000-8000-0000000000b2';
 const G = '00000000-0000-4000-8000-0000000000c3';
 const UPPER = '7C9E6679-7425-40DE-944B-E07FC1F90AE7';
 
-type PgReply = { data: unknown; error: { code?: string; message?: string; details?: string } | null };
+type PgReply = { data: unknown; error: { code?: string; message?: string; details?: string } | null; count?: number | null };
 interface Tables {
   repayments?: unknown[];
   repayment_reversals?: unknown[];
   repayment_events?: unknown[];
   readError?: { code?: string; message?: string };
+  /** A reply per read, in order, replacing the table's rows (for failures and for changing answers). */
+  readReplies?: PgReply[];
 }
 
 /** A fake of the slice of the client the service uses. Records every call; never writes a table. */
 function fake(rpcReply: PgReply | (() => PgReply) = { data: [], error: null }, tables: Tables = {}) {
   const rpcCalls: { fn: RepaymentFunction; args: Record<string, unknown> }[] = [];
-  const reads: { table: string; columns: string }[] = [];
+  const reads: { table: string; columns: string; orders: [string, boolean][]; ranges: [number, number][]; counted: boolean }[] = [];
+  const replies = [...(tables.readReplies ?? [])];
   const client = {
     rpc: (fn: RepaymentFunction, args: Record<string, unknown>) => {
       rpcCalls.push({ fn, args });
       return Promise.resolve(typeof rpcReply === 'function' ? rpcReply() : rpcReply);
     },
     from: (table: string) => ({
-      select: (columns: string) => {
-        reads.push({ table, columns });
+      select: (columns: string, options?: { count?: string }) => {
+        const rec = { table, columns, orders: [] as [string, boolean][], ranges: [] as [number, number][], counted: options?.count === 'exact' };
+        reads.push(rec);
         const rows = (table === 'repayments' ? tables.repayments : table === 'repayment_reversals' ? tables.repayment_reversals : tables.repayment_events) ?? [];
         const q = {
           eq: () => q,
-          order: () => q,
-          then: (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) =>
-            Promise.resolve(tables.readError ? { data: null, error: tables.readError } : { data: rows, error: null }).then(ok, bad),
+          order: (c: string, o?: { ascending?: boolean }) => (rec.orders.push([c, o?.ascending !== false]), q),
+          range: (from: number, to: number) => (rec.ranges.push([from, to]), q),
+          then: (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => {
+            const next = replies.shift();
+            // like the real database: the requested slice of the rows and (when asked) the exact total
+            const last = rec.ranges.at(-1);
+            const reply: PgReply = tables.readError
+              ? { data: null, error: tables.readError }
+              : next
+                ? 'count' in next || !Array.isArray(next.data) ? next : { ...next, count: next.data.length }
+                : { data: last ? rows.slice(last[0], last[1] + 1) : rows, error: null, count: rows.length };
+            return Promise.resolve(reply).then(ok, bad);
+          },
         };
         return q;
       },
@@ -279,6 +293,11 @@ describe('reads: the columns are named, every row is checked, and a partly reada
     expect(await listReversals(client, TRIP)).toHaveLength(1);
     await getRepaymentEvents(client, TRIP, REP);
     expect(reads.map((r) => r.columns)).toEqual([REPAYMENT_COLUMNS, REVERSAL_COLUMNS, REPAYMENT_EVENT_COLUMNS]);
+    // newest first with the id as the unique tie-breaker; history by its own identity column; every read asks for the exact total
+    expect(reads[0]!.orders).toEqual([['created_at', false], ['id', false]]);
+    expect(reads[1]!.orders).toEqual([['requested_at', false], ['id', false]]);
+    expect(reads[2]!.orders).toEqual([['id', true]]);
+    expect(reads.every((r) => r.counted && r.ranges.length === 1 && r.ranges[0]![0] === 0)).toBe(true);
     for (const r of reads) expect(r.columns).not.toMatch(/\*/);
     expect(REPAYMENT_COLUMNS).not.toMatch(/user_id|email/);
   });
@@ -301,5 +320,84 @@ describe('reads: the columns are named, every row is checked, and a partly reada
     });
     const events = await getRepaymentEvents(client, TRIP, REP);
     expect(events[0]).toMatchObject({ actorMemberId: A, representedMemberId: A, action: 'repayment.create' });
+  });
+});
+
+describe('paged reads (one response holds at most 1,000 rows)', () => {
+  const PAGE = 1000;
+  const idOf = (n: number) => `00000000-0000-4000-9000-${String(n).padStart(12, '0')}`;
+  const repayments = (n: number) => Array.from({ length: n }, (_, i) => repaymentRow({ id: idOf(i + 1), created_at: `2026-11-2${i % 9}T10:${String(i % 60).padStart(2, '0')}:00Z` }));
+  const reversals = (n: number) => Array.from({ length: n }, (_, i) => reversalRow({ id: idOf(i + 1), requested_at: `2026-11-2${i % 9}T10:${String(i % 60).padStart(2, '0')}:00Z` }));
+  const events = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i + 1, repayment_id: REP, reversal_id: null, action: 'reversal.remind', from_status: 'requested', to_status: 'requested', actor_member_id: A, represented_member_id: A, reason: null, acted_at: '2026-11-26T10:00:00Z' }));
+
+  it('an empty trip is an empty list from one page', async () => {
+    const { client, reads } = fake(undefined, { repayments: [] });
+    expect(await listRepayments(client, TRIP)).toEqual([]);
+    expect(reads).toHaveLength(1);
+  });
+  it('exactly one page needs no second request', async () => {
+    const { client, reads } = fake(undefined, { repayments: repayments(PAGE) });
+    expect(await listRepayments(client, TRIP)).toHaveLength(PAGE);
+    expect(reads).toHaveLength(1);
+  });
+  it('one more than a page is read completely, with no duplicates, from two ranges', async () => {
+    const { client, reads } = fake(undefined, { repayments: repayments(PAGE + 1) });
+    const list = await listRepayments(client, TRIP);
+    expect(list).toHaveLength(PAGE + 1);
+    expect(new Set(list.map((r) => r.id)).size).toBe(PAGE + 1);
+    expect(reads.map((r) => r.ranges[0])).toEqual([[0, 999], [1000, 1999]]);
+  });
+  it('corrections and a payment\'s history are paged the same way', async () => {
+    expect(await listReversals(fake(undefined, { repayment_reversals: reversals(1500) }).client, TRIP)).toHaveLength(1500);
+    expect(await getRepaymentEvents(fake(undefined, { repayment_events: events(1200) }).client, TRIP, REP)).toHaveLength(1200);
+  });
+  it('a failure on a LATER page fails the whole read: no partial list, no partial count', async () => {
+    const rows = repayments(1500);
+    const first: PgReply = { data: rows.slice(0, PAGE), error: null, count: 1500 };
+    const bad = await rejection(listRepayments(fake(undefined, { repayments: rows, readReplies: [first, err('Failed to fetch')] }).client, TRIP));
+    expect(bad.kind).toBe('network');
+    expect((await rejection(listRepayments(fake(undefined, { repayments: rows, readReplies: [first, err('x', { code: '42501' })] }).client, TRIP))).kind).toBe('auth');
+  });
+  it('if the total changes between pages the read starts again and succeeds with the complete data', async () => {
+    const rows = repayments(1500);
+    const first: PgReply = { data: rows.slice(0, PAGE), error: null, count: 1500 };
+    const moved: PgReply = { data: rows.slice(PAGE, 1501), error: null, count: 1501 };
+    expect(await listRepayments(fake(undefined, { repayments: rows, readReplies: [first, moved] }).client, TRIP)).toHaveLength(1500);
+  });
+  it('a row on two pages is never returned twice: the read starts again', async () => {
+    const rows = repayments(1500);
+    const first: PgReply = { data: rows.slice(0, PAGE), error: null, count: 1500 };
+    const overlapping: PgReply = { data: rows.slice(PAGE - 1, 1500), error: null, count: 1500 };
+    const list = await listRepayments(fake(undefined, { repayments: rows, readReplies: [first, overlapping] }).client, TRIP);
+    expect(new Set(list.map((r) => r.id)).size).toBe(list.length);
+    expect(list).toHaveLength(1500);
+  });
+  it('a short page before the total is reached is never accepted as complete', async () => {
+    const rows = repayments(1500);
+    const first: PgReply = { data: rows.slice(0, PAGE), error: null, count: 1500 };
+    const empty: PgReply = { data: [], error: null, count: 1500 };
+    const stuck = Array.from({ length: 3 }, () => [first, empty]).flat();
+    expect((await rejection(listRepayments(fake(undefined, { repayments: rows, readReplies: stuck }).client, TRIP))).kind).toBe('unknown');
+  });
+  it('a server that returns fewer rows per page than asked is still read to the end', async () => {
+    const rows = repayments(250);
+    const { client } = fake(undefined, { repayments: rows });
+    type Q = Record<string, (...a: unknown[]) => Q>;
+    const wrap = (inner: Q): Q => ({
+      ...inner,
+      eq: (...a: unknown[]) => wrap(inner.eq!(...a)),
+      order: (...a: unknown[]) => wrap(inner.order!(...a)),
+      range: (from: unknown, to: unknown) => wrap(inner.range!(from, Math.min(to as number, (from as number) + 99))),
+    });
+    const capped = { ...client, from: (table: string) => ({ select: (c: string, o?: unknown) => wrap((client.from as unknown as (t: string) => { select: (c: string, o?: unknown) => Q })(table).select(c, o)) }) } as unknown as RepaymentClient;
+    expect(await listRepayments(capped, TRIP)).toHaveLength(250);
+  });
+  it('without an exact total the read cannot prove it is complete, so it fails instead of guessing', async () => {
+    const noCount: PgReply = { data: [repaymentRow()], error: null, count: null };
+    expect((await rejection(listRepayments(fake(undefined, { repayments: [repaymentRow()], readReplies: [noCount] }).client, TRIP))).kind).toBe('unknown');
+  });
+  it('the counts built from a paged list are complete: 1,200 pending payments are all counted', async () => {
+    const list = await listRepayments(fake(undefined, { repayments: repayments(1200) }).client, TRIP);
+    expect(list.filter((r) => r.status === 'pending')).toHaveLength(1200);
   });
 });

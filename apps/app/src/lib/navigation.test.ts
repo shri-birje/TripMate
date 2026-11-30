@@ -13,12 +13,14 @@ describe('navPlan', () => {
     expect(navPlan('/trips/abc')).toEqual({ visible: true, active: 'home' });
     expect(navPlan('/trips/abc/expenses')).toEqual({ visible: true, active: 'home' });
     expect(navPlan('/trips/abc/expenses/e1')).toEqual({ visible: true, active: 'home' });
+    expect(navPlan('/trips/abc/repayments/r1')).toEqual({ visible: true, active: 'home' }); // a payment is a reading screen
   });
   it('full-screen forms and Settings hide it', () => {
     expect(navPlan('/trips/new').visible).toBe(false);
     expect(navPlan('/trips/new').active).toBe('create');
     expect(navPlan('/trips/abc/edit').visible).toBe(false);
     expect(navPlan('/trips/abc/expenses/new').visible).toBe(false);
+    expect(navPlan('/trips/abc/repayments/new').visible).toBe(false); // recording a payment is a full-screen form
     expect(navPlan('/trips/abc/expenses/e1/edit').visible).toBe(false);
     expect(navPlan('/settings')).toEqual({ visible: false, active: 'profile' });
   });

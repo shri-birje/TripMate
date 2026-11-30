@@ -32,6 +32,7 @@ import {
   type ReversalRowRecord,
   type ReversalState,
 } from '@tripmate/core';
+import { readAllPages as readAll, rereadWhenMoved } from '../../lib/pagedRead';
 import { UNAVAILABLE_MESSAGE } from './tripDetailsService';
 
 /**
@@ -69,9 +70,15 @@ interface PgError {
 
 type Reply<T> = PromiseLike<{ data: T | null; error: PgError | null }>;
 
-interface ReadQuery<T> extends PromiseLike<{ data: T[] | null; error: PgError | null }> {
+interface ReadQuery<T> extends PromiseLike<{ data: T[] | null; error: PgError | null; count?: number | null }> {
   eq(column: string, value: string): ReadQuery<T>;
   order(column: string, options?: { ascending?: boolean }): ReadQuery<T>;
+  /** Rows `from` to `to`, both included (zero based). */
+  range(from: number, to: number): ReadQuery<T>;
+}
+
+interface SelectOptions {
+  count?: 'exact';
 }
 
 export type RepaymentFunction =
@@ -88,9 +95,9 @@ export type RepaymentFunction =
 
 export interface RepaymentClient {
   rpc(fn: RepaymentFunction, args: Record<string, unknown>): Reply<unknown>;
-  from(table: 'repayments'): { select(columns: string): ReadQuery<RepaymentRowRecord> };
-  from(table: 'repayment_reversals'): { select(columns: string): ReadQuery<ReversalRowRecord> };
-  from(table: 'repayment_events'): { select(columns: string): ReadQuery<RepaymentEventRowRecord> };
+  from(table: 'repayments'): { select(columns: string, options?: SelectOptions): ReadQuery<RepaymentRowRecord> };
+  from(table: 'repayment_reversals'): { select(columns: string, options?: SelectOptions): ReadQuery<ReversalRowRecord> };
+  from(table: 'repayment_events'): { select(columns: string, options?: SelectOptions): ReadQuery<RepaymentEventRowRecord> };
 }
 
 /** Exactly what is asked of each table. No "*": a column added later can never reach a screen by accident. */
@@ -230,16 +237,23 @@ async function rpc(client: RepaymentClient, fn: RepaymentFunction, args: Record<
   return Array.isArray(reply.data) ? reply.data : [reply.data];
 }
 
-async function read<T>(query: ReadQuery<T>): Promise<T[]> {
-  let reply: Awaited<typeof query>;
-  try {
-    reply = await query;
-  } catch (e) {
-    throw toError({ message: e instanceof Error ? e.message : '' });
-  }
-  if (reply.error) throw toError(reply.error);
-  return reply.data ?? [];
-}
+/**
+ * Reads EVERY row of a query in pages and proves it did (see `lib/pagedRead.ts`): exact totals on every page, no early stop, no repeated
+ * row, a failed page fails the whole read, and a change while reading starts it again (up to three rounds). Never a partial list: a list
+ * that cannot be proven complete is an error, so a count, a preview or a history total is never built from partial data.
+ */
+const READ_ATTEMPTS = 3;
+const readComplete = <T>(page: (from: number, to: number) => ReadQuery<T>, keyOf: (row: T) => string): Promise<T[]> =>
+  rereadWhenMoved(
+    READ_ATTEMPTS,
+    () =>
+      readAll(page, keyOf, {
+        fromReply: (error) => toError(error as PgError),
+        fromThrown: (e) => toError({ message: e instanceof Error ? e.message : '' }),
+        unknown: () => E('unknown'),
+      }),
+    () => E('unknown'),
+  );
 
 const asRecord = (v: unknown): Record<string, unknown> | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 const badTrip = () => E('unavailable');
@@ -479,7 +493,11 @@ export async function decideOverride(client: RepaymentClient, ref: ReversalRef &
 /** Every repayment of the trip, newest first, in every state. */
 export async function listRepayments(client: RepaymentClient, tripId: string): Promise<Repayment[]> {
   if (!isValidTripId(tripId)) throw badTrip();
-  const rows = await read(client.from('repayments').select(REPAYMENT_COLUMNS).eq('trip_id', tripId).order('created_at', { ascending: false }));
+  // newest first; the id is the unique tie-breaker so pages never overlap or leave gaps
+  const rows = await readComplete(
+    (from, to) => client.from('repayments').select(REPAYMENT_COLUMNS, { count: 'exact' }).eq('trip_id', tripId).order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to),
+    (r) => r.id,
+  );
   const parsed = repaymentsFromRows(rows);
   if (parsed === null) throw E('unknown');
   return parsed;
@@ -488,7 +506,10 @@ export async function listRepayments(client: RepaymentClient, tripId: string): P
 /** Every reversal request of the trip, newest first, in every state. */
 export async function listReversals(client: RepaymentClient, tripId: string): Promise<RepaymentReversal[]> {
   if (!isValidTripId(tripId)) throw badTrip();
-  const rows = await read(client.from('repayment_reversals').select(REVERSAL_COLUMNS).eq('trip_id', tripId).order('requested_at', { ascending: false }));
+  const rows = await readComplete(
+    (from, to) => client.from('repayment_reversals').select(REVERSAL_COLUMNS, { count: 'exact' }).eq('trip_id', tripId).order('requested_at', { ascending: false }).order('id', { ascending: false }).range(from, to),
+    (r) => r.id,
+  );
   const parsed = reversalsFromRows(rows);
   if (parsed === null) throw E('unknown');
   return parsed;
@@ -501,7 +522,11 @@ export async function listReversals(client: RepaymentClient, tripId: string): Pr
 export async function getRepaymentEvents(client: RepaymentClient, tripId: string, repaymentId: string): Promise<RepaymentEvent[]> {
   if (!isValidTripId(tripId)) throw badTrip();
   checkIds(repaymentId);
-  const rows = await read(client.from('repayment_events').select(REPAYMENT_EVENT_COLUMNS).eq('trip_id', tripId).eq('repayment_id', lower(repaymentId)).order('id', { ascending: true }));
+  // the event id is an identity column: unique and in the order things happened
+  const rows = await readComplete(
+    (from, to) => client.from('repayment_events').select(REPAYMENT_EVENT_COLUMNS, { count: 'exact' }).eq('trip_id', tripId).eq('repayment_id', lower(repaymentId)).order('id', { ascending: true }).range(from, to),
+    (r) => String(r.id),
+  );
   const parsed = repaymentEventsFromRows(rows);
   if (parsed === null) throw E('unknown');
   return parsed;

@@ -23,6 +23,7 @@ import {
   type StoredExpense,
   type TripBalanceLine,
 } from '@tripmate/core';
+import { PAGE_SIZE, MovedWhileReading, readAllPages as readAll } from '../../lib/pagedRead';
 import { UNAVAILABLE_MESSAGE } from './tripDetailsService';
 
 /**
@@ -207,48 +208,18 @@ async function read<T>(query: ReadQuery<T>): Promise<T[]> {
 }
 
 /** How many rows are asked for per request. Supabase caps one response (1,000 rows by default), so a trip is read in pages of this size. */
-export const EXPENSE_PAGE_SIZE = 1000;
-
-/** Raised inside a paged read when the data moved while the pages were being read; the whole read is simply started again. */
-class MovedWhileReading extends Error {}
+export const EXPENSE_PAGE_SIZE = PAGE_SIZE;
 
 /**
- * Reads EVERY row of a query, page by page, and proves it did:
- *  - every request asks the database for the exact total (`count`), and the total must be the same on every page (if it moves,
- *    something was added or removed meanwhile, so the read starts again);
- *  - paging stops only when the rows collected equal that total, never because a page "looked short" (so a server that caps a response
- *    below the page size cannot make the read stop early);
- *  - a row seen twice (the data shifted under the pages) or an empty page before the total is reached starts the read again;
- *  - a failed page fails the whole read. Rows from earlier pages are never returned as if they were the full list.
- * The query must have a unique, stable ORDER so pages never overlap or leave gaps.
+ * Reads EVERY row of a query, page by page, and proves it did (see `lib/pagedRead.ts` for the rules: exact totals on every page, no early
+ * stop, no repeated row, a failed page fails the whole read). The query must use a unique, stable ORDER.
  */
-async function readAllPages<T>(page: (from: number, to: number) => ReadQuery<T>, keyOf: (row: T) => string): Promise<T[]> {
-  const rows: T[] = [];
-  const seen = new Set<string>();
-  let total: number | null = null;
-  for (;;) {
-    let reply: Awaited<ReturnType<typeof page>>;
-    try {
-      reply = await page(rows.length, rows.length + EXPENSE_PAGE_SIZE - 1);
-    } catch (e) {
-      throw toError({ message: e instanceof Error ? e.message : '' });
-    }
-    if (reply.error) throw toError(reply.error);
-    const count = reply.count;
-    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) throw E('unknown'); // cannot prove completeness
-    if (total === null) total = count;
-    else if (count !== total) throw new MovedWhileReading();
-    const data = reply.data ?? [];
-    for (const row of data) {
-      const key = keyOf(row);
-      if (seen.has(key)) throw new MovedWhileReading();
-      seen.add(key);
-      rows.push(row);
-    }
-    if (rows.length === total) return rows;
-    if (rows.length > total || data.length === 0) throw new MovedWhileReading();
-  }
-}
+const readAllPages = <T>(page: (from: number, to: number) => ReadQuery<T>, keyOf: (row: T) => string): Promise<T[]> =>
+  readAll(page, keyOf, {
+    fromReply: (error) => toError(error as PgError),
+    fromThrown: (e) => toError({ message: e instanceof Error ? e.message : '' }),
+    unknown: () => E('unknown'),
+  });
 
 const asRecord = (v: unknown): Record<string, unknown> | null => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null);
 const badTrip = () => E('unavailable');

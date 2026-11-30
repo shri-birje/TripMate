@@ -45,8 +45,9 @@ describe('how the plan reads', () => {
     const big = planSettlement(nets);
     expect(big.guaranteedMinimum).toBe(false);
     expect(settlementView(big, f(null)).inexactNote).toBe(SETTLEMENT_INEXACT_NOTE);
-    expect(SETTLEMENT_DISCLAIMER).toMatch(/does not move any money or record repayments/);
-    expect(SETTLEMENT_DISCLAIMER).toMatch(/can change when expenses change/);
+    expect(SETTLEMENT_DISCLAIMER).toMatch(/does not move any money/);
+    expect(SETTLEMENT_DISCLAIMER).toMatch(/only counts once the person who was paid confirms it/);
+    expect(SETTLEMENT_DISCLAIMER).toMatch(/can change when expenses or confirmed payments change/);
   });
 });
 

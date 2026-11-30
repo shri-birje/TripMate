@@ -7,7 +7,7 @@ import { SettlementPlanError, type SettlementPlan } from './settlementPlan';
  */
 
 export const SETTLEMENT_DISCLAIMER =
-  'These are suggestions only. The app does not move any money or record repayments, and the suggested payments can change when expenses change.';
+  'These are suggestions only. The app does not move any money. A payment you record only counts once the person who was paid confirms it, and the suggested payments can change when expenses or confirmed payments change.';
 
 export const SETTLEMENT_INEXACT_NOTE = 'This is a good plan, but with this many people it may not be the fewest possible payments.';
 

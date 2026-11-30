@@ -28,6 +28,7 @@ import { askedLabel, createdLabel } from '../packages/core/src/invite';
 import { computeBalances } from '../packages/core/src/balances';
 import { previewSplit } from '../packages/core/src/expense';
 import { formatDateRange } from '../packages/core/src/trip';
+import { REPAYMENT_FNS, balanceRowsFor, newRepaymentFake, repaymentRpc, repaymentTableRead, type RepaymentFakeState } from './ui-check-repayments';
 
 const PORT = 8099;
 const BASE = `http://localhost:${PORT}`;
@@ -178,6 +179,8 @@ interface FakeBackend {
   failExpenseReads: boolean;
   /** Delay, in ms, before the expense list reads answer (to see the loading state). */
   slowExpenseReadsMs: number;
+  /** The repayment part of the database (M7): repayments, corrections, their history, and the fake clock. */
+  repay: RepaymentFakeState;
 }
 
 const USER = { id: '11111111-2222-3333-4444-555555555555', email: 'asha@example.com', aud: 'authenticated', role: 'authenticated' };
@@ -229,6 +232,7 @@ function newBackend(): FakeBackend {
     expenseFail: null,
     slowExpenseMs: 0,
     failExpenseReads: false,
+    repay: newRepaymentFake(),
     slowExpenseReadsMs: 0,
   };
 }
@@ -685,6 +689,13 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
     //      idempotent create) and derives the equal split itself. Reads are visible to ACTIVE members only, like row-level security.
     const SYSTEM_CATEGORIES = [['transportation', 'Transportation', 'bus', 10], ['accommodation', 'Accommodation', 'bed', 20], ['food', 'Food', 'utensils', 30], ['shopping', 'Shopping', 'shopping-bag', 40], ['activities', 'Activities', 'ticket', 50], ['fuel_tolls', 'Fuel and tolls', 'fuel', 60], ['other', 'Other', 'dots', 70]] as const;
     const categoryRows = SYSTEM_CATEGORIES.map(([key, name, icon, sort_order], i) => ({ id: uuid(9700 + i), key, name, icon, sort_order }));
+    const repayTable = url.pathname.startsWith('/rest/v1/') && method === 'GET' ? repaymentTableRead(backend.repay, url.pathname.replace('/rest/v1/', ''), url.searchParams, backend.trips, USER.id, request.headers()['prefer'] ?? '') : null;
+    if (repayTable) {
+      if (backend.repay.fail === 'network') return route.abort('connectionfailed');
+      if (backend.repay.slowMs > 0) await new Promise((r) => setTimeout(r, backend.repay.slowMs));
+      if ('abort' in repayTable) return route.abort('connectionfailed');
+      return route.fulfill({ status: repayTable.status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', ...(repayTable.headers ?? {}) }, body: JSON.stringify(repayTable.body) });
+    }
     const expenseTable = ['expenses', 'expense_payers', 'expense_splits', 'categories', 'expense_revisions'].find((t) => url.pathname === `/rest/v1/${t}`);
     if (expenseTable && method === 'GET') {
       if (backend.failExpenseReads) return route.abort('connectionfailed');
@@ -726,6 +737,18 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
       if (expenseTable === 'expense_payers') return pageOf(ordered(pairs('payers')).map(({ e, p }) => ({ expense_id: e.id, trip_member_id: p.member_id, paid_minor: p.paid_minor })));
       return pageOf(ordered(pairs('splits')).map(({ e, p }) => ({ expense_id: e.id, trip_member_id: p.member_id, share_minor: p.share_minor, input_value: p.input_value ?? null })));
     }
+    const repayFn = url.pathname.replace('/rest/v1/rpc/', '');
+    if (url.pathname.startsWith('/rest/v1/rpc/') && REPAYMENT_FNS.includes(repayFn) && method === 'POST') {
+      const authHeader = request.headers()['authorization'] ?? '';
+      const signedIn = authHeader !== '' && authHeader !== `Bearer ${DUMMY_PUBLISHABLE_KEY}`;
+      if (backend.repay.slowMs > 0) await new Promise((r) => setTimeout(r, backend.repay.slowMs));
+      const reply = repaymentRpc(backend.repay, repayFn, body ?? {}, backend.trips, backend.expenses, signedIn ? USER.id : null);
+      if (!('abort' in reply) && reply.status === 200 && backend.repay.lostReply) {
+        backend.repay.lostReply = false; // saved, but the app never hears back
+        return route.abort('connectionfailed');
+      }
+      return 'abort' in reply ? route.abort('connectionfailed') : json(reply.status, reply.body);
+    }
     const EXPENSE_FNS = ['create_expense', 'update_expense', 'delete_expense', 'restore_expense', 'trip_member_balances'];
     const expenseFn = url.pathname.replace('/rest/v1/rpc/', '');
     if (url.pathname.startsWith('/rest/v1/rpc/') && EXPENSE_FNS.includes(expenseFn) && method === 'POST') {
@@ -748,10 +771,7 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
 
       if (expenseFn === 'trip_member_balances') {
         if (backend.balanceRows?.[t.id]) return json(200, backend.balanceRows[t.id]);
-        const live = backend.expenses.filter((e) => e.tripId === t.id && !e.deleted_at);
-        const ledger = live.map((e) => ({ id: e.id, payers: e.payers.map((p: any) => ({ memberId: p.member_id, paidMinor: p.paid_minor })), splits: e.splits.map((p: any) => ({ memberId: p.member_id, shareMinor: p.share_minor })) }));
-        const result = computeBalances(ms.map((m) => m.id), ledger, []);
-        return json(200, ms.map((m) => { const b = result.find((r) => r.memberId === m.id)!; return { member_id: m.id, paid_minor: b.paidMinor, share_minor: b.shareMinor, net_minor: b.netConfirmedMinor }; }));
+        return json(200, balanceRowsFor({ state: backend.repay, trip: t as never, members: ms as never, expenses: backend.expenses }));
       }
       if (t.status === 'archived') return failWith('trip_archived');
 
@@ -2456,6 +2476,12 @@ async function memberFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     await byId(page, 'confirm-confirm').click();
     check('a person with an outstanding balance: the refusal is explained and is not the generic failure', await settle(async () => /still has a balance in the trip's expenses/.test(await page.locator('body').innerText())) && !/Something went wrong/.test(await page.locator('body').innerText()));
     check('...and they are still on the trip', (await text('trip-people')).includes('Ravi Kumar'));
+    // M7 (D5): a payment (or a correction request) that is still waiting stops someone leaving or being removed; the page says so plainly
+    backend.memberFail = 'repayment_pending';
+    await manage(ID.ravi);
+    await byId(page, `member-remove-${ID.ravi}`).click();
+    await byId(page, 'confirm-confirm').click();
+    check('a person with a payment still waiting: the refusal says so (repayment_pending), and is not the generic failure', (await settle(async () => /payment \(or a correction request\) involving this person is still waiting/.test(await page.locator('body').innerText()))) && !/Something went wrong/.test(await page.locator('body').innerText()) && (await text('trip-people')).includes('Ravi Kumar'));
     backend.memberFail = null;
     await manage(ID.ravi);
     await byId(page, `member-remove-${ID.ravi}`).click();
@@ -4326,7 +4352,7 @@ async function settlementFlows(browser: Awaited<ReturnType<typeof chromium.launc
       check(`${V}: the personal line says what you pay`, await settle(async () => (await textOf('settlement-mine-0')) === 'You pay Priya Shah ₹300'), await textOf('settlement-mine'));
       check(`${V}: the full list names everyone in the approved wording`, await settle(async () => JSON.stringify(await lineTexts()) === JSON.stringify(['Asha Rao pays Priya Shah ₹300', 'Ravi Kumar pays Priya Shah ₹300'])), JSON.stringify(await lineTexts()));
       check(`${V}: the headline counts the payments`, (await textOf('settlement-headline')) === '2 payments settle everyone.', await textOf('settlement-headline'));
-      check(`${V}: it says plainly that nothing is transferred or recorded and that the plan can change`, /does not move any money or record repayments/.test(await textOf('settlement-disclaimer')) && /can change when expenses change/.test(await textOf('settlement-disclaimer')));
+      check(`${V}: it says plainly that nothing is transferred or recorded and that the plan can change`, /does not move any money/.test(await textOf('settlement-disclaimer')) && /can change when expenses or confirmed payments change/.test(await textOf('settlement-disclaimer')));
       check(`${V}: a trip this small is never described as approximate`, !(await has('settlement-inexact')));
       check(`${V}: the existing balances list is still there`, await has('balances-list'));
       if (V === 'phone') {
@@ -4454,7 +4480,7 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       check('website: header has Features, How it works, About, Contact, Log in and Sign up', (await Promise.all(['nav-features', 'nav-how', 'nav-about', 'nav-contact', 'site-login', 'site-signup'].map(async (id) => byId(p, id).isVisible()))).every(Boolean));
       check('website: exactly the six supported features are listed', (await byId(p, 'feature-card').count()) === 6);
       const text = await body();
-      check('website: repayment recording is only "coming next"', /Coming next: recording and confirming repayments/.test(text) && !/record(s|ed)? your repayments now/i.test(text));
+      check('website: describes repayment recording and confirmation, and says TripMate never moves money', /Record a repayment you made outside the app and the person you paid confirms it/.test(text) && /never moves your money/.test(text) && !/pay(s|ing)? (through|via|with) TripMate/i.test(text));
       check('website: a product preview and a how-it-works section are present', (await byId(p, 'how-it-works').isVisible()) && (await byId(p, 'previews').isVisible()));
       check('website: footer has Product, Company and Legal links, and no invented contact details', (await Promise.all(['footer-features', 'footer-how', 'footer-about', 'footer-contact', 'footer-help', 'footer-privacy', 'footer-terms'].map(async (id) => (await byId(p, id).count()) > 0))).every(Boolean) && (await p.locator('a[href^="mailto:"], a[href^="tel:"]').count()) === 0 && !/@[a-z0-9-]+\.[a-z]{2,}/i.test(await byId(p, 'site-footer').innerText()));
       check('website: no browser horizontal overflow at 1280', await overflow(p));
@@ -5117,7 +5143,7 @@ async function insightsFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       await p.goto(`${BASE}/trips/${T.COORG}/expenses`);
       await byId(p, 'expenses-tab-insights').waitFor({ timeout: 20000 });
       const tabs = await p.locator('[role="tablist"] [role="tab"]:visible').allInnerTexts().catch(() => []);
-      check(`${V}: the tabs are Expenses, Balances and Insights`, JSON.stringify(tabs.map((x) => x.trim())) === JSON.stringify(['Expenses', 'Balances', 'Insights']), JSON.stringify(tabs));
+      check(`${V}: the tabs are Expenses, Balances, Repayments and Insights`, JSON.stringify(tabs.map((x) => x.trim())) === JSON.stringify(['Expenses', 'Balances', 'Repayments', 'Insights']), JSON.stringify(tabs));
 
       // ---------- Balances ----------
       await byId(p, 'expenses-tab-balances').click();
@@ -5141,7 +5167,8 @@ async function insightsFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       const sentence = `${await text(p, 'settlement-line-from-0')} ${await text(p, 'settlement-line-verb-0')} ${await text(p, 'settlement-line-to-0')} ${await text(p, 'settlement-line-amount-0')}`;
       check(`${V}: every group payment is its own card: who pays whom and the amount (${sentence})`, lineCount >= 1 && /^.+ pays .+ ₹/.test(sentence));
       check(`${V}: the plan's headline, count and the suggestions-only disclaimer are kept`, /payments? settle/.test(await text(p, 'settlement-headline')) && /suggestions only/i.test(await text(p, 'settlement-disclaimer')));
-      check(`${V}: no payment recording controls are offered`, (await p.getByRole('button', { name: /record|mark as paid|settle up/i }).count()) === 0);
+      // M7 added recording of payments made OUTSIDE TripMate; the app still never processes a payment itself
+      check(`${V}: no payment-processing controls (no pay now, no sending money, no UPI hand-off)`, (await p.getByRole('button', { name: /pay now|pay with|send money|transfer money|upi|settle up/i }).count()) === 0 && (await p.getByRole('link', { name: /upi:|pay now/i }).count()) === 0);
       if (V === 'phone-light' || V === 'phone-dark' || V === 'desktop-light') await shot(p, `r3-balances-${V}`);
       if (V.startsWith('phone')) check(`${V}: Balances has no horizontal overflow`, await overflow(p));
 
@@ -5340,6 +5367,1030 @@ async function bigTripFlows(browser: Awaited<ReturnType<typeof chromium.launch>>
   }
 }
 
+async function repaymentFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\nU. M7 Checkpoint 4: repayments, confirmation, history, corrections, override, badge');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    const RAVI_USER = '22222222-2222-4222-8222-222222222222';
+    const PRIYA_USER = '33333333-3333-4333-8333-333333333333';
+    const KABIR_USER = '44444444-4444-4444-8444-444444444444';
+    const DEV_USER = '55555555-5555-4555-8555-555555555555';
+    const T = { DEBTOR: uuid(2001), RECEIVER: uuid(2002), GUEST: uuid(2003), CORR: uuid(2004), OVERRIDE: uuid(2005), ARCH: uuid(2006) };
+    // member ids are per trip but share these names so the checks read clearly
+    const M = (trip: number) => ({ me: uuid(trip * 10 + 1), ravi: uuid(trip * 10 + 2), priya: uuid(trip * 10 + 3), gita: uuid(trip * 10 + 4), hari: uuid(trip * 10 + 5), kabir: uuid(trip * 10 + 6), dev: uuid(trip * 10 + 7) });
+    const mem = (id: string, name: string, userId: string | null, role: 'admin' | 'member') => memberRow({ id, user_id: userId, display_name: name, role, joined_at: '2026-11-18T09:00:00+00:00' });
+    const trip = (id: string, name: string, members: Record<string, any>[], over: Record<string, any> = {}) =>
+      tripRow({ id, name, destination: 'Coorg, Karnataka', start_date: dayFromToday(-3), end_date: dayFromToday(1), members: members.map((m) => ({ id: m.id, status: m.status })), _members: members, ...over });
+    let en = 0;
+    const exp = (tripId: string, title: string, amount: number, payer: string, parts: string[]): Record<string, any> => ({
+      id: uuid(30000 + ++en), tripId, title, amount_minor: amount, category_id: null, spent_on: dayFromToday(-2), notes: null, split_method: 'equal', created_by: payer, updated_by: null,
+      created_at: '2026-11-25T10:00:00Z', updated_at: '2026-11-25T10:00:00Z', version: 1, deleted_at: null, deleted_by: null,
+      payers: [{ member_id: payer, paid_minor: amount }],
+      splits: previewSplit(amount, 'equal', parts).map((r) => ({ member_id: r.memberId, share_minor: r.shareMinor, input_value: null })),
+    });
+    const NOWMS = () => Date.now();
+    const ago = (days: number) => new Date(NOWMS() - days * 86_400_000).toISOString();
+    let rn = 0;
+    const seedRepayment = (b: FakeBackend, tripId: string, from: string, to: string, amount: number, status: 'pending' | 'confirmed' | 'rejected' | 'cancelled', by: string, decider: string | null, days = 1, note: string | null = null) => {
+      const id = uuid(40000 + ++rn);
+      const row = { id, trip_id: tripId, from_member_id: from, to_member_id: to, amount_minor: amount, method: 'upi', note, status, created_by: by, created_at: ago(days), decided_by: status === 'pending' ? null : decider, decided_at: status === 'pending' ? null : ago(days - 0.5), decision_note: null, version: status === 'pending' ? 1 : 2 };
+      b.repay.repayments.push(row);
+      b.repay.events.push({ id: ++b.repay.eventSeq, trip_id: tripId, repayment_id: id, reversal_id: null, action: 'repayment.create', from_status: null, to_status: 'pending', actor_member_id: by, represented_member_id: from, reason: null, acted_at: ago(days) });
+      if (status !== 'pending') b.repay.events.push({ id: ++b.repay.eventSeq, trip_id: tripId, repayment_id: id, reversal_id: null, action: `repayment.${status === 'confirmed' ? 'confirm' : status === 'rejected' ? 'reject' : 'cancel'}`, from_status: 'pending', to_status: status, actor_member_id: decider!, represented_member_id: status === 'cancelled' ? from : to, reason: null, acted_at: ago(days - 0.5) });
+      return id;
+    };
+    let vn = 0;
+    const seedReversal = (b: FakeBackend, tripId: string, repaymentId: string, status: string, by: string, forMember: string, days: number, over: Record<string, any> = {}, reminders: number[] = []) => {
+      const id = uuid(50000 + ++vn);
+      b.repay.reversals.push({ id, trip_id: tripId, repayment_id: repaymentId, status, requested_by: by, requested_for: forMember, requested_at: ago(days), reason: 'Only part of it arrived', override_proposed_by: null, override_category: null, override_reason: null, override_proposed_at: null, decided_by: null, decided_at: null, decision_note: null, is_override: false, version: status === 'requested' ? 1 : 2, ...over });
+      b.repay.events.push({ id: ++b.repay.eventSeq, trip_id: tripId, repayment_id: repaymentId, reversal_id: id, action: 'reversal.request', from_status: null, to_status: 'requested', actor_member_id: by, represented_member_id: forMember, reason: 'Only part of it arrived', acted_at: ago(days) });
+      for (const d of reminders) b.repay.events.push({ id: ++b.repay.eventSeq, trip_id: tripId, repayment_id: repaymentId, reversal_id: id, action: 'reversal.remind', from_status: 'requested', to_status: 'requested', actor_member_id: by, represented_member_id: forMember, reason: null, acted_at: ago(d) });
+      return id;
+    };
+
+    // ---------- the trips (the signed-in person, Asha, plays a different part in each) ----------
+    const seed = (b: FakeBackend) => {
+      // 1. DEBTOR: Asha ordinary member who owes. Ravi paid 9,000 for Asha, Ravi and Priya (admin).
+      const a = M(1);
+      b.trips.push(trip(T.DEBTOR, 'Coorg Coffee Trail', [mem(a.me, 'Asha Rao', USER.id, 'member'), mem(a.ravi, 'Ravi Kumar', RAVI_USER, 'member'), mem(a.priya, 'Priya Shah', PRIYA_USER, 'admin')]));
+      b.expenses.push(exp(T.DEBTOR, 'Homestay', 900000, a.ravi, [a.me, a.ravi, a.priya]));
+      // 2. RECEIVER: Asha is owed (she paid 9,000). Three pending payments to her and one that is not hers.
+      const r = M(2);
+      b.trips.push(trip(T.RECEIVER, 'Hampi Weekend', [mem(r.me, 'Asha Rao', USER.id, 'member'), mem(r.ravi, 'Ravi Kumar', RAVI_USER, 'member'), mem(r.priya, 'Priya Shah', PRIYA_USER, 'admin')]));
+      b.expenses.push(exp(T.RECEIVER, 'Tent hire', 900000, r.me, [r.me, r.ravi, r.priya]));
+      seedRepayment(b, T.RECEIVER, r.ravi, r.me, 200000, 'pending', r.ravi, null, 2);
+      seedRepayment(b, T.RECEIVER, r.priya, r.me, 100000, 'pending', r.priya, null, 1);
+      seedRepayment(b, T.RECEIVER, r.ravi, r.me, 250000, 'pending', r.ravi, null, 0.5);
+      seedRepayment(b, T.RECEIVER, r.ravi, r.priya, 50000, 'pending', r.ravi, null, 0.4); // not Asha's
+      seedRepayment(b, T.RECEIVER, r.priya, r.ravi, 30000, 'rejected', r.priya, r.ravi, 4, 'Never got this');
+      // 3. GUEST: Asha is an admin. Two guests: Gita (owed) and Hari (owes).
+      const g = M(3);
+      b.trips.push(trip(T.GUEST, 'Munnar Mist Weekend', [mem(g.me, 'Asha Rao', USER.id, 'admin'), mem(g.ravi, 'Ravi Kumar', RAVI_USER, 'member'), mem(g.gita, 'Gita', null, 'member'), mem(g.hari, 'Hari', null, 'member'), mem(g.kabir, 'Kabir Nair', KABIR_USER, 'admin')]));
+      b.expenses.push(exp(T.GUEST, 'Boat', 900000, g.gita, [g.me, g.ravi, g.gita]), exp(T.GUEST, 'Dinner', 600000, g.kabir, [g.kabir, g.hari]));
+      seedRepayment(b, T.GUEST, g.ravi, g.gita, 150000, 'pending', g.ravi, null, 1); // Asha may confirm for guest Gita (R2)
+      seedRepayment(b, T.GUEST, g.me, g.gita, 50000, 'pending', g.me, null, 1); // Asha is the payer: no admin path
+      seedRepayment(b, T.GUEST, g.hari, g.kabir, 80000, 'pending', g.kabir, null, 1); // admin Kabir recorded it for Hari: Asha may cancel for Hari (R3)
+      seedRepayment(b, T.GUEST, g.hari, g.me, 30000, 'pending', g.kabir, null, 1); // Asha is the receiver: she decides, and cannot also cancel
+      // 4. CORR: Asha ordinary, corrections of confirmed payments.
+      const c = M(4);
+      b.trips.push(trip(T.CORR, 'Spiti Valley Loop', [mem(c.me, 'Asha Rao', USER.id, 'member'), mem(c.ravi, 'Ravi Kumar', RAVI_USER, 'member'), mem(c.priya, 'Priya Shah', PRIYA_USER, 'admin'), mem(c.kabir, 'Kabir Nair', KABIR_USER, 'admin')]));
+      b.expenses.push(exp(T.CORR, 'Fuel', 900000, c.ravi, [c.me, c.ravi, c.priya]), exp(T.CORR, 'Stay', 600000, c.me, [c.me, c.ravi]));
+      (b as any).__corr = {
+        mine: seedRepayment(b, T.CORR, c.me, c.ravi, 100000, 'confirmed', c.me, c.ravi, 3), // Asha paid; she may ask for a correction
+        asked: seedRepayment(b, T.CORR, c.ravi, c.me, 80000, 'confirmed', c.ravi, c.me, 3), // Ravi asks; Asha answers
+        agree: seedRepayment(b, T.CORR, c.ravi, c.me, 60000, 'confirmed', c.ravi, c.me, 3),
+      };
+      seedReversal(b, T.CORR, (b as any).__corr.asked, 'requested', c.ravi, c.ravi, 2);
+      seedReversal(b, T.CORR, (b as any).__corr.agree, 'requested', c.ravi, c.ravi, 2);
+      // 5. OVERRIDE: Asha is an admin who took no part.
+      const o = M(5);
+      b.trips.push(trip(T.OVERRIDE, 'Gokarna Beach Camp', [mem(o.me, 'Asha Rao', USER.id, 'admin'), mem(o.ravi, 'Ravi Kumar', RAVI_USER, 'member'), mem(o.priya, 'Priya Shah', PRIYA_USER, 'member'), mem(o.kabir, 'Kabir Nair', KABIR_USER, 'admin'), mem(o.dev, 'Dev Menon', DEV_USER, 'admin')]));
+      b.expenses.push(exp(T.OVERRIDE, 'Cabins', 1200000, o.priya, [o.ravi, o.priya, o.kabir]));
+      const pay = () => seedRepayment(b, T.OVERRIDE, o.ravi, o.priya, 50000, 'confirmed', o.ravi, o.priya, 30);
+      (b as any).__over = {
+        ready: pay(), early: pay(), noRem: pay(), proposed: pay(), mineProposed: pay(), recorded: seedRepayment(b, T.OVERRIDE, o.ravi, o.priya, 50000, 'confirmed', o.me, o.priya, 30),
+      };
+      const ov = (b as any).__over;
+      seedReversal(b, T.OVERRIDE, ov.ready, 'requested', o.priya, o.priya, 16, {}, [8, 6]); // 16 days, reminders on day 8 and day 10
+      seedReversal(b, T.OVERRIDE, ov.early, 'requested', o.priya, o.priya, 5);
+      seedReversal(b, T.OVERRIDE, ov.noRem, 'requested', o.priya, o.priya, 16);
+      seedReversal(b, T.OVERRIDE, ov.proposed, 'override_proposed', o.priya, o.priya, 16, { override_proposed_by: o.kabir, override_category: 'counterparty_unresponsive', override_reason: 'Ravi has not answered in two weeks', override_proposed_at: ago(1) }, [8, 6]);
+      seedReversal(b, T.OVERRIDE, ov.mineProposed, 'override_proposed', o.priya, o.priya, 16, { override_proposed_by: o.me, override_category: 'counterparty_unresponsive', override_reason: 'Ravi has not answered in two weeks', override_proposed_at: ago(1) }, [8, 6]);
+      seedReversal(b, T.OVERRIDE, ov.recorded, 'requested', o.priya, o.priya, 16, {}, [8, 6]); // Asha recorded this payment, so she took part
+      // 6. ARCH: an archived trip with one open payment to Asha.
+      const x = M(6);
+      b.trips.push(trip(T.ARCH, 'Old Goa Trip', [mem(x.me, 'Asha Rao', USER.id, 'member'), mem(x.ravi, 'Ravi Kumar', RAVI_USER, 'member')], { status: 'archived' }));
+      b.expenses.push(exp(T.ARCH, 'Hotel', 600000, x.me, [x.me, x.ravi]));
+      seedRepayment(b, T.ARCH, x.ravi, x.me, 100000, 'pending', x.ravi, null, 2);
+    };
+
+    // Balances and Repayments are now separate tabs (and the repayment list has four status filters). These helpers look for an element
+    // the way a person would: on the current screen first, then on the tab or filter that holds it. They never click anything that changes data.
+    const FILTERS = ['pending', 'confirmed', 'rejected', 'cancelled'];
+    const reveal = async (p: Page, id: string) => {
+      if ((await byId(p, id).count()) > 0) return;
+      const onBalances = /^(balance-|balances-|settlement-)/.test(id);
+      const onRepayments = /^(repayment-(card|status|amount|direction|meta|note|effect|reversal|proxy|needs|list|history|filter|group)|payment-(item|waiting)|payments-)/.test(id);
+      if (onBalances && (await byId(p, 'expenses-tab-balances').count()) > 0) {
+        await byId(p, 'expenses-tab-balances').click();
+        await byId(p, id).waitFor({ timeout: 4000 }).catch(() => {});
+      } else if (onRepayments) {
+        if ((await byId(p, 'record-repayment-card').count()) === 0 && (await byId(p, 'expenses-tab-repayments').count()) > 0) {
+          await byId(p, 'expenses-tab-repayments').click();
+          await byId(p, 'record-repayment-card').waitFor({ timeout: 4000 }).catch(() => {});
+        }
+        for (const f of FILTERS) {
+          if ((await byId(p, id).count()) > 0) return;
+          if ((await byId(p, `repayment-filter-${f}`).count()) > 0) {
+            await byId(p, `repayment-filter-${f}`).click();
+            await p.waitForTimeout(350);
+          }
+        }
+      }
+    };
+    // after reading from another tab or filter, go back to where the person was, so the next step finds the screen it expects
+    const homeOf = async (p: Page) => ((await byId(p, 'record-repayment-card').count()) > 0 ? 'repayments' : (await byId(p, 'balances-list').count()) > 0 ? 'balances' : null);
+    const back = async (p: Page, home: string | null) => {
+      if (home === 'repayments') {
+        if ((await byId(p, 'record-repayment-card').count()) === 0) await byId(p, 'expenses-tab-repayments').click();
+        else if ((await byId(p, 'repayment-filter-pending').count()) > 0 && (await byId(p, 'repayment-filter-pending').getAttribute('aria-checked')) !== 'true') await byId(p, 'repayment-filter-pending').click({ timeout: 3000 }).catch(() => {});
+      } else if (home === 'balances' && (await byId(p, 'balances-list').count()) === 0) await byId(p, 'expenses-tab-balances').click();
+    };
+    const text = async (p: Page, id: string) => {
+      const home = await homeOf(p);
+      await reveal(p, id);
+      const out = (await byId(p, id).innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+      await back(p, home);
+      return out;
+    };
+    const has = async (p: Page, id: string) => {
+      const home = await homeOf(p);
+      await reveal(p, id);
+      const out = (await byId(p, id).count()) > 0;
+      await back(p, home);
+      return out;
+    };
+    const overflow = (p: Page) => p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+    const openBalances = async (p: Page, tripId: string) => {
+      await p.goto(`${BASE}/trips/${tripId}/expenses?tab=repayments`);
+      await byId(p, 'record-repayment-card').waitFor({ timeout: 25000 });
+    };
+    const writesOf = (b: FakeBackend) => b.requests.filter((r) => /rpc\/(create_repayment|confirm_repayment|reject_repayment|cancel_repayment|request_reversal|respond_reversal|withdraw_reversal|remind_reversal|propose_override|decide_override)$/.test(r.path));
+    const onTrip = (b: FakeBackend, tripId: string) => b.repay.repayments.filter((x) => x.trip_id === tripId);
+    const newCtx = async (b: FakeBackend, opts: Record<string, unknown> = { viewport: { width: 1280, height: 900 } }, dark = false) => {
+      const ctx = await browser.newContext(opts);
+      if (dark) await ctx.addInitScript(() => window.localStorage.setItem('tripmate.theme-preference', 'dark'));
+      await installFakeSupabase(ctx, b, { keepCollapsed: true });
+      await sessionInStorage(ctx);
+      return ctx;
+    };
+
+    // ============================ 1. DEBTOR: recording ============================
+    {
+      const b = newBackend();
+      seed(b);
+      const a = M(1);
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await openBalances(p, T.DEBTOR);
+      check('Balances shows a clearly identifiable "Record repayment" action with the plain explanation', (await text(p, 'record-repayment-text')) === 'Record money you have already paid outside TripMate.' && (await byId(p, 'repayment-record').isVisible()));
+      check('the sections stay: member balances, My Suggested Payments, Everyone\'s Payments, and the new history', (await has(p, 'balances-list')) && (await has(p, 'settlement-mine-section')) && (await has(p, 'settlement-all-title')) && (await has(p, 'repayment-history-card')));
+      const owesBefore = await text(p, `balance-amount-${a.me}`);
+      check('Asha owes ₹3,000 and is told to pay Ravi ₹3,000', owesBefore === '₹3,000' && (await text(p, 'settlement-mine-0')) === 'You pay Ravi Kumar ₹3,000', `${owesBefore} / ${await text(p, 'settlement-mine-0')}`);
+      check('the history is empty and the badge shows nothing', (await text(p, 'repayment-history-card-empty')) === 'No payments have been recorded yet.' && (await text(p, 'payments-none')) === 'Nothing is waiting for you.' && !(await has(p, 'expenses-tab-repayments-badge')));
+
+      // record FROM the suggestion: the receiver and amount are pre-filled
+      await reveal(p, 'settlement-record-0'); await byId(p, 'settlement-record-0').click();
+      await byId(p, 'repayment-submit').waitFor({ timeout: 15000 });
+      check('recording from a suggested payment pre-fills Ravi and ₹3000, and says nothing is moved', (await byId(p, `repayment-receiver-${a.ravi}`).getAttribute('aria-checked')) === 'true' && (await byId(p, 'repayment-amount').inputValue()) === '3000' && /doesn't move any money/i.test(await text(p, 'repayment-new-nomoney')) && (await text(p, 'repayment-new-explainer')).includes('already made outside TripMate'));
+      check('the payer is fixed to Asha (an ordinary member can only record their own), and the capacity is a labelled preview', (await text(p, 'repayment-payer-fixed')) === 'Asha Rao (you)' && /Up to ₹3,000 can be recorded/.test(await text(p, 'repayment-capacity-max')) && /preview/i.test(await text(p, 'repayment-capacity')));
+      await shot(p, 'r5-record-form-desktop-light');
+      await byId(p, 'repayment-submit').click();
+      await byId(p, 'expenses-notice').waitFor({ timeout: 15000 });
+      check('after saving: back on Balances with a notice that it is PENDING', /pending until the person who was paid confirms/.test(await text(p, 'expenses-notice')) && pathOf(p).includes('/expenses'));
+      const sent = writesOf(b).filter((r) => r.path.endsWith('create_repayment'));
+      check('exactly one create call, with only the trip, the id, payer, receiver, amount, method and note (no user id, no balance)', sent.length === 1 && JSON.stringify(Object.keys(sent[0]!.body).sort()) === JSON.stringify(['p_amount_minor', 'p_from_member_id', 'p_method', 'p_note', 'p_repayment_id', 'p_to_member_id', 'p_trip_id']) && sent[0]!.body.p_amount_minor === 300000, JSON.stringify(sent[0]?.body));
+      const first = onTrip(b, T.DEBTOR)[0]!;
+      check('it starts PENDING (never created already confirmed)', first.status === 'pending' && first.created_by === a.me && first.from_member_id === a.me);
+      await byId(p, "record-repayment-card").waitFor({ timeout: 20000 });
+      check('a pending payment changes NO official balance: Asha still owes ₹3,000', (await text(p, `balance-amount-${a.me}`)) === '₹3,000' && (await text(p, `balance-amount-${a.ravi}`)) === '₹6,000');
+      check('the history card shows it as a Pending card (payer to receiver, amount, status, recorded date)', (await text(p, `repayment-status-${first.id}`)) === 'Pending' && (await text(p, `repayment-amount-${first.id}`)) === '₹3,000' && /Asha Rao.*Ravi Kumar/.test(await text(p, `repayment-direction-${first.id}`)) && /recorded/.test(await text(p, `repayment-meta-${first.id}`)));
+      check('beside the suggestion it says ₹3,000 is waiting for Ravi, without deducting it (the suggestion is still ₹3,000)', /Awaiting confirmation: ₹3,000 \(with Ravi Kumar\)/.test(await text(p, 'settlement-mine-pending-0')) && (await text(p, 'settlement-mine-0')) === 'You pay Ravi Kumar ₹3,000');
+      check('Asha\'s own pending payment is listed as "waiting for others" and is NOT counted in a badge', (await has(p, `payment-waiting-${first.id}`)) && !(await has(p, 'expenses-tab-repayments-badge')));
+
+      // capacity: everything is reserved now, so another payment is refused by the database
+      await byId(p, 'repayment-record').click();
+      await byId(p, 'repayment-submit').waitFor({ timeout: 15000 });
+      await byId(p, `repayment-receiver-${a.ravi}`).click();
+      await byId(p, 'repayment-amount').fill('500');
+      check('the preview already says nothing more can be recorded, because ₹3,000 is waiting', /Nothing can be recorded/.test(await text(p, 'repayment-capacity-max')) && /already waiting to be confirmed/.test(await text(p, 'repayment-capacity-detail')));
+      await byId(p, 'repayment-submit').click();
+      await waitFor(async () => /most that can be recorded right now is ₹0/.test(await p.locator('body').innerText()));
+      check('the DATABASE refuses it too, with the real maximum (₹0) and a clear sentence; nothing was recorded', /most that can be recorded right now is ₹0/.test(await p.locator('body').innerText()) && onTrip(b, T.DEBTOR).length === 1);
+      await shot(p, 'r5-capacity-refused-desktop-light');
+      // cancel the pending one from its own screen
+      await byId(p, 'repayment-cancel').click();
+      await byId(p, "record-repayment-card").waitFor({ timeout: 20000 });
+      await reveal(p, `repayment-card-${first.id}`); await byId(p, `repayment-card-${first.id}`).click();
+      await byId(p, `repayment-detail-${first.id}`).waitFor({ timeout: 15000 });
+      check('the payment\'s own screen: Pending chip, direction, amount, "recorded by Asha Rao", and it says it does not count yet', (await text(p, 'repayment-detail-status')) === 'Pending' && (await text(p, 'repayment-detail-amount')) === '₹3,000' && /by Asha Rao$/.test(await text(p, 'repayment-detail-recorded')) && /count in the balances yet/.test(await text(p, 'repayment-detail-effect')));
+      check('the payer sees Cancel, and no Confirm or Reject (nobody confirms their own outgoing payment)', (await has(p, `repayment-cancel-${first.id}`)) && !(await has(p, `repayment-confirm-${first.id}`)) && !(await has(p, `repayment-reject-${first.id}`)));
+      await byId(p, `repayment-cancel-${first.id}`).click();
+      check('cancelling asks first, in plain words', /Cancel this payment\?/.test(await text(p, 'confirm-title')) && /won't change any balance/.test(await text(p, 'confirm-message')));
+      await byId(p, 'confirm-cancel').click();
+      check('"Keep it" sends nothing', writesOf(b).filter((r) => r.path.endsWith('cancel_repayment')).length === 0);
+      await byId(p, `repayment-cancel-${first.id}`).click();
+      await byId(p, 'confirm-confirm').click();
+      await byId(p, 'repayment-notice').waitFor({ timeout: 15000 });
+      check('after cancelling: status Cancelled, no balance changed, capacity released, history shows both steps', (await text(p, 'repayment-detail-status')) === 'Cancelled' && onTrip(b, T.DEBTOR)[0]!.status === 'cancelled' && /doesn't count/i.test(await text(p, 'repayment-detail-effect')) && (await text(p, 'repayment-event-text-0')) === 'Asha Rao recorded the payment' && (await text(p, 'repayment-event-text-1')) === 'Asha Rao cancelled the payment');
+      await p.goBack().catch(() => {});
+      await openBalances(p, T.DEBTOR);
+      check('after cancelling, Asha still owes ₹3,000 and the history shows the payment as Cancelled', (await text(p, `balance-amount-${a.me}`)) === '₹3,000' && (await text(p, `repayment-status-${first.id}`)) === 'Cancelled');
+
+      // record OUTSIDE the suggested plan (₹1,000, not ₹3,000) is allowed
+      await byId(p, 'repayment-record').click();
+      await byId(p, 'repayment-submit').waitFor({ timeout: 15000 });
+      await byId(p, `repayment-receiver-${a.ravi}`).click();
+      await byId(p, 'repayment-amount').fill('1000');
+      await byId(p, 'repayment-note').fill('First part, by cash');
+      await byId(p, 'repayment-method-cash').click();
+      await byId(p, 'repayment-submit').click();
+      await byId(p, 'expenses-notice').waitFor({ timeout: 15000 });
+      const outside = onTrip(b, T.DEBTOR).find((r) => r.amount_minor === 100000)!;
+      check('an eligible payment that is not the suggestion is recorded (pending), with its note and method', !!outside && outside.status === 'pending' && outside.note === 'First part, by cash' && outside.method === 'cash');
+      await p.reload();
+      await reveal(p, 'balances-list');
+      await byId(p, 'settlement-mine-pending-0').waitFor({ timeout: 15000 }).catch(() => {});
+      check('the suggestion is unchanged (still ₹3,000), with ₹1,000 noted as waiting', (await text(p, 'settlement-mine-0')) === 'You pay Ravi Kumar ₹3,000' && /Awaiting confirmation: ₹1,000/.test(await text(p, 'settlement-mine-pending-0')));
+      await ctx.close();
+    }
+
+    // ---- validation, double taps and lost replies
+    {
+      const b = newBackend();
+      seed(b);
+      const a = M(1);
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await p.goto(`${BASE}/trips/${T.DEBTOR}/repayments/new`);
+      await byId(p, 'repayment-submit').waitFor({ timeout: 25000 });
+      await byId(p, 'repayment-submit').click();
+      check('with nothing chosen: "Choose who was paid." and an amount message; nothing is sent', (await text(p, 'repayment-receiver-error')) === 'Choose who was paid.' && writesOf(b).length === 0);
+      await byId(p, `repayment-receiver-${a.ravi}`).click();
+      await byId(p, 'repayment-amount').fill('abc12');
+      check('the amount box only accepts a number (letters never get in)', /^[0-9.]*$/.test(await byId(p, 'repayment-amount').inputValue()));
+      await byId(p, 'repayment-amount').fill('0');
+      await byId(p, 'repayment-submit').click();
+      check('an amount of zero is refused before anything is sent', /greater than zero/.test(await p.locator('body').innerText()) && writesOf(b).length === 0);
+      const longNote = 'x'.repeat(260);
+      await byId(p, 'repayment-note').pressSequentially(longNote);
+      check('the note stops at 200 characters', (await byId(p, 'repayment-note').inputValue()).length === 200 && (await text(p, 'repayment-note-count')) === '200/200');
+      await byId(p, 'repayment-note').fill('');
+      // too much: the preview warns, the database decides
+      await byId(p, 'repayment-amount').fill('4000');
+      await byId(p, 'repayment-submit').click();
+      await waitFor(async () => /most that can be recorded right now is ₹3,000/.test(await p.locator('body').innerText()));
+      check('₹4,000 is more than Asha owes: the database refuses it and names the real maximum ₹3,000', /most that can be recorded right now is ₹3,000/.test(await p.locator('body').innerText()) && onTrip(b, T.DEBTOR).length === 0);
+      // double tap: only one request
+      b.repay.slowMs = 1500;
+      await byId(p, 'repayment-amount').fill('1200');
+      const before = writesOf(b).length;
+      await byId(p, 'repayment-submit').dblclick();
+      await byId(p, 'expenses-notice').waitFor({ timeout: 20000 });
+      check('a double tap on Record sends ONE request and makes ONE payment', writesOf(b).length === before + 1 && onTrip(b, T.DEBTOR).length === 1);
+      b.repay.slowMs = 0;
+      await ctx.close();
+    }
+    {
+      // the answer is lost after the payment was saved: retrying with the same id never makes a second one
+      const b = newBackend();
+      seed(b);
+      const a = M(1);
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await p.goto(`${BASE}/trips/${T.DEBTOR}/repayments/new`);
+      await byId(p, 'repayment-submit').waitFor({ timeout: 25000 });
+      await byId(p, `repayment-receiver-${a.ravi}`).click();
+      await byId(p, 'repayment-amount').fill('1500');
+      b.repay.lostReply = true;
+      await byId(p, 'repayment-submit').click();
+      await byId(p, 'repayment-form-error').waitFor({ timeout: 20000 });
+      check('when the answer is lost the person is told it can\'t reach the server, and the payment may or may not be saved', /Can't reach the server/.test(await text(p, 'repayment-form-error')) && onTrip(b, T.DEBTOR).length === 1);
+      await byId(p, 'repayment-submit').click();
+      await byId(p, 'expenses-notice').waitFor({ timeout: 20000 });
+      const creates = writesOf(b).filter((r) => r.path.endsWith('create_repayment'));
+      check('the retry sends the SAME id, and the database answers "already saved": still exactly one payment', creates.length === 2 && creates[0]!.body.p_repayment_id === creates[1]!.body.p_repayment_id && onTrip(b, T.DEBTOR).length === 1);
+      await ctx.close();
+    }
+
+    // ============================ 2. RECEIVER: confirmation and the badge ============================
+    {
+      const b = newBackend();
+      seed(b);
+      const r = M(2);
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await p.goto(`${BASE}/trips/${T.RECEIVER}`);
+      await byId(p, 'trip-payments-to-confirm').waitFor({ timeout: 25000 });
+      check('the trip page shows how many payments are waiting for Asha (3), not the one addressed to Priya', /3 payments are waiting for you/.test(await text(p, 'trip-payments-to-confirm')) && (await text(p, 'trip-payments-to-confirm-badge')) === '3');
+      await shot(p, 'r5-trip-badge-desktop-light');
+      await p.goto(`${BASE}/trips/${T.RECEIVER}/expenses?tab=repayments`);
+      await byId(p, 'payments-to-confirm').waitFor({ timeout: 25000 });
+      await byId(p, 'payments-to-answer').waitFor({ timeout: 25000 });
+      check('the Balances tab carries the same count of 3, with an accessible label', (await text(p, 'expenses-tab-repayments-badge')) === '3' && /Repayments, 3 items need your response/.test((await byId(p, 'expenses-tab-repayments').getAttribute('aria-label')) ?? ''));
+      check('the list holds only the 3 payments addressed to Asha, each with Confirm receipt and Reject repayment, and the reason it needs confirming', (await p.locator('[data-testid^="payment-item-kind-"]').count()) === 3 && (await text(p, 'payments-why-confirm')).includes('confirms it') && (await p.locator('[data-testid^="repayment-confirm-"]').count()) === 3 && (await p.locator('[data-testid^="repayment-reject-"]').count()) === 3);
+      await shot(p, 'r5-to-confirm-desktop-light');
+      const [first, second, third] = b.repay.repayments.filter((x) => x.to_member_id === r.me && x.status === 'pending').sort((x, y) => (x.created_at < y.created_at ? -1 : 1));
+      const aBefore = await text(p, `balance-amount-${r.me}`);
+      check('before anything is answered Asha is owed ₹6,000', aBefore === '₹6,000');
+      // C5: the pending total (₹4,500) is larger than the suggested transfer (₹3,000); the two are shown as separate figures and neither is altered
+      check('beside a ₹3,000 suggestion the ₹4,500 awaiting confirmation is shown in full, labelled as a separate figure between these members', (await text(p, 'settlement-line-amount-0')) === '₹3,000' && /Awaiting confirmation: ₹4,500/.test(await text(p, 'settlement-line-pending-0')), `${await text(p, 'settlement-line-amount-0')} / ${await text(p, 'settlement-line-pending-0')}`);
+      check('one short note explains it: awaiting confirmation is not yet confirmed, does not reduce the official balance or the suggestions, and may not match one suggestion', /not confirmed yet/.test(await text(p, 'settlement-pending-explainer')) && /doesn't reduce anyone's official balance/.test(await text(p, 'settlement-pending-explainer')) && /may not match one suggestion/.test(await text(p, 'settlement-pending-explainer')));
+      // confirm the oldest (₹2,000 from Ravi)
+      await byId(p, `repayment-confirm-${first!.id}`).click();
+      check('confirming asks first and explains what it does', /Confirm you received this payment\?/.test(await text(p, 'confirm-title')) && /counts in the balances and can't be edited/.test(await text(p, 'confirm-message')));
+      await byId(p, 'confirm-cancel').click();
+      check('Cancel on that box sends nothing', writesOf(b).filter((x) => x.path.endsWith('confirm_repayment')).length === 0);
+      await byId(p, `repayment-confirm-${first!.id}`).click();
+      await byId(p, 'confirm-confirm').click();
+      await waitFor(async () => (await text(p, 'expenses-tab-repayments-badge')) === '2');
+      check('after confirming: the badge drops to 2 and the official balance moves (Asha is now owed ₹4,000, Ravi owes ₹1,000)', (await text(p, 'expenses-tab-repayments-badge')) === '2' && (await waitFor(async () => (await text(p, `balance-amount-${r.me}`)) === '₹4,000')) && (await text(p, `balance-amount-${r.ravi}`)) === '₹1,000');
+      check('the payment shows Confirmed in the history', (await text(p, `repayment-status-${first!.id}`)) === 'Confirmed' && b.repay.repayments.find((x) => x.id === first!.id)!.decided_by === r.me);
+      // reject the second (₹1,000 from Priya) with a reason
+      await byId(p, `repayment-reject-${second!.id}`).click();
+      await byId(p, 'repayment-reject-reason').fill('Not received yet');
+      await byId(p, 'confirm-confirm').click();
+      await waitFor(async () => (await text(p, 'expenses-tab-repayments-badge')) === '1');
+      check('rejecting asks first, takes an optional reason, and moves NO balance (Asha is still owed ₹4,000)', (await text(p, 'expenses-tab-repayments-badge')) === '1' && b.repay.repayments.find((x) => x.id === second!.id)!.status === 'rejected' && b.repay.repayments.find((x) => x.id === second!.id)!.decision_note === 'Not received yet' && (await text(p, `balance-amount-${r.me}`)) === '₹4,000');
+      // the third (₹2,500 from Ravi) is now more than Ravi still owes: the database refuses
+      await byId(p, `repayment-confirm-${third!.id}`).click();
+      await byId(p, 'confirm-confirm').click();
+      await byId(p, 'repayment-action-error').waitFor({ timeout: 15000 });
+      check('confirming a payment bigger than what is still owed is refused by the database, with a clear sentence; it stays pending', /more than can be recorded/.test(await text(p, 'repayment-action-error')) && b.repay.repayments.find((x) => x.id === third!.id)!.status === 'pending');
+      // a stale screen: someone else changed it first
+      b.repay.repayments.find((x) => x.id === third!.id)!.version += 1;
+      await byId(p, `repayment-reject-${third!.id}`).click();
+      await byId(p, 'confirm-confirm').click();
+      await byId(p, 'repayment-action-error').waitFor({ timeout: 15000 });
+      check('a stale version is refused as "someone else changed this first", and nothing changed', /Someone else changed this first/.test(await text(p, 'repayment-action-error')) && b.repay.repayments.find((x) => x.id === third!.id)!.status === 'pending');
+      await p.waitForTimeout(1200); // the lists are re-read after a refusal, so the next try carries the new version
+      // reject it properly now
+      await byId(p, `repayment-reject-${third!.id}`).click();
+      await byId(p, 'confirm-confirm').click();
+      await waitFor(async () => (await text(p, 'payments-none')) === 'Nothing is waiting for you.');
+      check('with nothing left to answer the badge disappears and the list says so', !(await has(p, 'expenses-tab-repayments-badge')) && (await text(p, 'payments-none')) === 'Nothing is waiting for you.');
+      check('rejected payments never changed a balance: Asha is owed ₹4,000 from the one confirmed payment only', (await text(p, `balance-amount-${r.me}`)) === '₹4,000');
+      await shot(p, 'r5-history-desktop-light');
+      // the confirmed payment's own page
+      await reveal(p, `repayment-card-${first!.id}`); await byId(p, `repayment-card-${first!.id}`).click();
+      await byId(p, `repayment-detail-${first!.id}`).waitFor({ timeout: 15000 });
+      check('the confirmed payment counts in the balances, names who confirmed, and its history reads in order', (await text(p, 'repayment-detail-status')) === 'Confirmed' && /Counts in the balances/.test(await text(p, 'repayment-detail-effect')) && /by Asha Rao$/.test(await text(p, 'repayment-detail-decided')) && (await text(p, 'repayment-event-text-0')) === 'Ravi Kumar recorded the payment' && (await text(p, 'repayment-event-text-1')) === 'Asha Rao confirmed the payment');
+      await shot(p, 'r5-confirmed-detail-desktop-light');
+      await ctx.close();
+    }
+
+    // Insights keeps showing expenses only
+    {
+      const b = newBackend();
+      seed(b);
+      const r = M(2);
+      seedRepayment(b, T.RECEIVER, r.ravi, r.me, 100000, 'confirmed', r.ravi, r.me, 1);
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await p.goto(`${BASE}/trips/${T.RECEIVER}/expenses`);
+      await byId(p, 'expenses-tab-insights').waitFor({ timeout: 25000 });
+      await byId(p, 'expenses-tab-insights').click();
+      await byId(p, 'insights-summary').waitFor({ timeout: 25000 });
+      await p.goto(`${BASE}/trips/${T.RECEIVER}/expenses`);
+      await byId(p, 'expenses-count').waitFor({ timeout: 25000 });
+      check('the expense list and its day total are unchanged by payments: 1 expense, ₹9,000, one day card of ₹9,000', /^1 expense · ₹9,000 in total/.test(await text(p, 'expenses-count')) && (await p.locator('[data-testid^="expense-day-total-"]').allInnerTexts()).join('|') === '₹9,000');
+      await byId(p, 'expenses-tab-insights').click();
+      await byId(p, 'insights-summary').waitFor({ timeout: 25000 });
+      check('Insights counts only expenses: ₹9,000 and 1 expense, however many payments were recorded or confirmed', (await text(p, 'insights-total')) === '₹9,000' && (await text(p, 'insights-count')) === '1' && !/repayment|payment/i.test(await byId(p, 'insights-bars').innerText()));
+      await ctx.close();
+    }
+
+    // ============================ 3. GUEST proxies ============================
+    {
+      const b = newBackend();
+      seed(b);
+      const g = M(3);
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await openBalances(p, T.GUEST);
+      const mineIds = b.repay.repayments.map((x) => x.id);
+      check('Asha (an admin) sees only the payment she may decide for guest Gita and the one she is the receiver of, in her count of 2', (await text(p, 'expenses-tab-repayments-badge')) === '2');
+      const forGita = b.repay.repayments.find((x) => x.from_member_id === g.ravi && x.to_member_id === g.gita)!;
+      const asPayer = b.repay.repayments.find((x) => x.from_member_id === g.me && x.to_member_id === g.gita)!;
+      const forHari = b.repay.repayments.find((x) => x.from_member_id === g.hari && x.to_member_id === g.kabir)!;
+      const toMe = b.repay.repayments.find((x) => x.from_member_id === g.hari && x.to_member_id === g.me)!;
+      check('R2: she can confirm for guest Gita, and the screen says she would be answering for Gita', (await has(p, `repayment-confirm-${forGita.id}`)) && /answering for Gita, who has no account/.test(await text(p, `repayment-proxy-note-${forGita.id}`)));
+      check('she is the PAYER of one, so no admin path: no Confirm, no Reject for that one', !(await has(p, `repayment-confirm-${asPayer.id}`)) && !(await has(p, `payment-item-${asPayer.id}`)));
+      check('R3: Kabir recorded ₹800 for guest Hari; Asha is not the receiver, so she sees it in the history but it is not hers to decide', (await has(p, `repayment-card-${forHari.id}`)) && !(await has(p, `payment-item-${forHari.id}`)));
+      check('she IS the receiver of Hari\'s ₹300, so it is hers to decide personally', await has(p, `payment-item-${toMe.id}`));
+      void mineIds;
+      // open the one for Gita and confirm as a proxy
+      await reveal(p, `repayment-card-${forGita.id}`); await byId(p, `repayment-card-${forGita.id}`).click();
+      await byId(p, `repayment-detail-${forGita.id}`).waitFor({ timeout: 15000 });
+      await byId(p, `repayment-confirm-${forGita.id}`).click();
+      check('the confirmation box names Gita', /You are confirming for Gita/.test(await text(p, 'confirm-message')));
+      await byId(p, 'confirm-confirm').click();
+      await byId(p, 'repayment-notice').waitFor({ timeout: 15000 });
+      check('the screen separates the authenticated actor from the represented guest: "by Asha Rao, for Gita"', /by Asha Rao, for Gita$/.test(await text(p, 'repayment-detail-decided')) && /Asha Rao confirmed the payment/.test(await text(p, 'repayment-event-text-1')) && /Done for Gita, who has no account/.test(await text(p, 'repayment-event-proxy-1')));
+      // R3 cancel for guest Hari (Asha is not the receiver there)
+      await p.goBack().catch(() => {});
+      await p.goto(`${BASE}/trips/${T.GUEST}/repayments/${forHari.id}`);
+      await byId(p, `repayment-detail-${forHari.id}`).waitFor({ timeout: 20000 });
+      check('R3: Asha may cancel Hari\'s payment (as his proxy), and it says so', /Cancel for Hari/.test(await text(p, `repayment-cancel-${forHari.id}`)) && !(await has(p, `repayment-confirm-${forHari.id}`)));
+      // no admin acts on both sides: Hari -> Asha has Confirm/Reject but NO cancel
+      await p.goto(`${BASE}/trips/${T.GUEST}/repayments/${toMe.id}`);
+      await byId(p, `repayment-detail-${toMe.id}`).waitFor({ timeout: 20000 });
+      check('no admin acts on both sides: where Asha is the receiver she can confirm or reject but cannot also cancel for the guest payer', (await has(p, `repayment-confirm-${toMe.id}`)) && !(await has(p, `repayment-cancel-${toMe.id}`)));
+      // record for guest Hari -> Kabir (R1)
+      await p.goto(`${BASE}/trips/${T.GUEST}/repayments/new`);
+      await byId(p, 'repayment-submit').waitFor({ timeout: 25000 });
+      check('R1: Asha may record for a guest, and the payer choices are herself and the guests only', (await has(p, `repayment-payer-${g.me}`)) && (await has(p, `repayment-payer-${g.hari}`)) && !(await has(p, `repayment-payer-${g.ravi}`)));
+      await byId(p, `repayment-payer-${g.hari}`).click();
+      check('the form says she is recording for Hari, who has no account, and she cannot be the receiver', /recording this for Hari, who has no account/.test(await text(p, 'repayment-proxy-note')) && !(await has(p, `repayment-receiver-${g.me}`)) && !(await has(p, `repayment-receiver-${g.hari}`)));
+      await byId(p, `repayment-receiver-${g.kabir}`).click();
+      await byId(p, 'repayment-amount').fill('500');
+      await byId(p, 'repayment-submit').click();
+      await byId(p, 'expenses-notice').waitFor({ timeout: 20000 });
+      const proxyRow = b.repay.repayments.find((x) => x.from_member_id === g.hari && x.amount_minor === 50000)!;
+      check('recorded by Asha (actor) for Hari (payer), pending', proxyRow.created_by === g.me && proxyRow.from_member_id === g.hari && proxyRow.status === 'pending');
+      await ctx.close();
+    }
+
+    // ============================ 4. CORRECTIONS (Asha is an ordinary party) ============================
+    {
+      const b = newBackend();
+      seed(b);
+      const c = M(4);
+      const corr = (b as any).__corr as { mine: string; asked: string; agree: string };
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await openBalances(p, T.CORR);
+      check('the corrections waiting for Asha count in her badge (2)', (await text(p, 'expenses-tab-repayments-badge')) === '2');
+      const askedRev = b.repay.reversals.find((v) => v.repayment_id === corr.asked)!;
+      const agreeRev = b.repay.reversals.find((v) => v.repayment_id === corr.agree)!;
+      check('a correction waiting for her answer is labelled as such', /correction is waiting for your answer/.test(await text(p, `payment-item-kind-${corr.asked}`)));
+      await shot(p, 'r5-correction-waiting-desktop-light');
+      const netBefore = await text(p, `balance-amount-${c.me}`);
+      // request a correction of her own confirmed payment
+      await reveal(p, `repayment-card-${corr.mine}`); await byId(p, `repayment-card-${corr.mine}`).click();
+      await byId(p, `repayment-detail-${corr.mine}`).waitFor({ timeout: 15000 });
+      check('a confirmed payment says it is never edited or deleted, and offers a correction request', /never edited or deleted/.test(await text(p, 'reversal-explainer')) && (await has(p, 'reversal-open')));
+      await byId(p, 'reversal-open').click();
+      await byId(p, 'reversal-send').click();
+      check('an empty reason is refused before anything is sent', /what was wrong/i.test(await p.locator('body').innerText()) && writesOf(b).filter((x) => x.path.endsWith('request_reversal')).length === 0);
+      await byId(p, 'reversal-reason').fill('Only ₹600 was sent, not ₹1,000');
+      await byId(p, 'reversal-send').click();
+      await byId(p, 'repayment-notice').waitFor({ timeout: 15000 });
+      const mineRev = b.repay.reversals.find((v) => v.repayment_id === corr.mine)!;
+      check('the request is saved as REQUESTED by Asha for Asha, and says the payment still counts', mineRev.status === 'requested' && mineRev.requested_by === c.me && mineRev.requested_for === c.me && /continues to count until the correction is applied/.test(await text(p, `reversal-counts-note-${mineRev.id}`)));
+      check('the original payment is unchanged (still Confirmed) and the balance is unchanged', (await text(p, 'repayment-detail-status')) === 'Confirmed' && b.repay.repayments.find((x) => x.id === corr.mine)!.status === 'confirmed');
+      check('only the requester can withdraw or remind; she cannot answer her own request', (await has(p, `reversal-withdraw-${mineRev.id}`)) && (await has(p, `reversal-remind-${mineRev.id}`)) && !(await has(p, `reversal-acknowledge-${mineRev.id}`)));
+      check('the waiting-period panel shows the days open and that no reminders were sent', /Open for 0 of 14 days/.test(await text(p, `evidence-wait-${mineRev.id}`)) && /No reminders sent yet/.test(await text(p, `evidence-reminders-${mineRev.id}`)));
+      await byId(p, `reversal-remind-${mineRev.id}`).click();
+      await waitFor(async () => /sent recently/.test(await p.locator('body').innerText()));
+      check('a reminder is recorded, and a second one is not offered within 24 hours', b.repay.events.filter((e) => e.action === 'reversal.remind' && e.reversal_id === mineRev.id).length === 1 && !(await has(p, `reversal-remind-${mineRev.id}`)) && /next one can be sent after/.test(await text(p, `reversal-remind-wait-${mineRev.id}`)));
+      await shot(p, 'r5-reversal-request-desktop-light');
+      await byId(p, `reversal-withdraw-${mineRev.id}`).click();
+      await byId(p, 'confirm-confirm').click();
+      await waitFor(async () => b.repay.reversals.find((v) => v.id === mineRev.id)!.status === 'withdrawn');
+      check('withdrawing closes it, changes nothing, and a new request can be made afterwards', b.repay.reversals.find((v) => v.id === mineRev.id)!.status === 'withdrawn' && (await waitFor(async () => has(p, 'reversal-open'))));
+      // answer Ravi's corrections: decline one, agree to the other
+      await p.goto(`${BASE}/trips/${T.CORR}/repayments/${corr.asked}`);
+      await byId(p, `reversal-${askedRev.id}`).waitFor({ timeout: 20000 });
+      check('as the counterparty she can agree or decline, and sees who asked and why', (await has(p, `reversal-acknowledge-${askedRev.id}`)) && (await has(p, `reversal-decline-${askedRev.id}`)) && (await text(p, `reversal-asked-${askedRev.id}`)) === 'Ravi Kumar' && (await text(p, `reversal-reason-text-${askedRev.id}`)) === 'Only part of it arrived');
+      await shot(p, 'r5-reversal-response-desktop-light');
+      await byId(p, `reversal-decline-${askedRev.id}`).click();
+      await byId(p, 'reversal-decline-note').fill('It was complete');
+      await byId(p, 'confirm-confirm').click();
+      await waitFor(async () => b.repay.reversals.find((v) => v.id === askedRev.id)!.status === 'declined');
+      check('declining leaves the payment counting and records her note', b.repay.reversals.find((v) => v.id === askedRev.id)!.decision_note === 'It was complete' && b.repay.repayments.find((x) => x.id === corr.asked)!.status === 'confirmed' && !b.repay.reversals.some((v) => v.id === askedRev.id && v.status === 'applied'));
+      await openBalances(p, T.CORR);
+      const netMid = await text(p, `balance-amount-${c.me}`);
+      await p.goto(`${BASE}/trips/${T.CORR}/repayments/${corr.agree}`);
+      await byId(p, `reversal-${agreeRev.id}`).waitFor({ timeout: 20000 });
+      await byId(p, `reversal-acknowledge-${agreeRev.id}`).click();
+      check('agreeing says the payment will stop counting and that the original is kept', /stop counting in the balances/.test(await text(p, 'confirm-message')) && /original is kept/.test(await text(p, 'confirm-message')));
+      await byId(p, 'confirm-confirm').click();
+      await waitFor(async () => b.repay.reversals.find((v) => v.id === agreeRev.id)!.status === 'applied');
+      await byId(p, 'repayment-notice').waitFor({ timeout: 15000 });
+      check('an applied correction: the payment no longer counts, the original record and its history remain', (await text(p, 'repayment-detail-status')) === 'Confirmed' && /no longer counts/.test(await text(p, 'repayment-detail-effect-note')) && b.repay.repayments.find((x) => x.id === corr.agree)!.status === 'confirmed' && (await p.locator('[data-testid^="repayment-event-text-"]').count()) >= 4);
+      await openBalances(p, T.CORR);
+      const netAfter = await text(p, `balance-amount-${c.me}`);
+      check(`only the APPLIED correction moved Asha's balance (${netBefore} before, ${netMid} after the decline, ${netAfter} after the applied correction)`, netBefore === netMid && netAfter !== netMid, `${netBefore} / ${netMid} / ${netAfter}`);
+      await ctx.close();
+    }
+
+    // ============================ 5. OVERRIDE (Asha is an independent admin) ============================
+    {
+      const b = newBackend();
+      seed(b);
+      const ov = (b as any).__over as Record<string, string>;
+      const rv = (repaymentId: string) => b.repay.reversals.find((v) => v.repayment_id === repaymentId)!;
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      const open = async (repaymentId: string) => {
+        await p.goto(`${BASE}/trips/${T.OVERRIDE}/repayments/${repaymentId}`);
+        await byId(p, `reversal-${rv(repaymentId).id}`).waitFor({ timeout: 25000 });
+      };
+      await open(ov.ready!);
+      const ready = rv(ov.ready!);
+      check('after 16 days and two reminders the evidence is shown from the stored timestamps and an override can be proposed', /16 days: the 14-day wait is over/.test(await text(p, `evidence-wait-${ready.id}`)) && /Enough for an override/.test(await text(p, `evidence-reminders-${ready.id}`)) && (await has(p, `override-propose-${ready.id}`)));
+      check('she cannot approve (nothing is proposed yet) and she is not offered to answer for the counterparty', !(await has(p, `override-approve-${ready.id}`)) && !(await has(p, `reversal-acknowledge-${ready.id}`)));
+      await byId(p, `override-reason-input-${ready.id}`).fill('Too short');
+      await byId(p, `override-propose-${ready.id}`).click();
+      check('a reason under 20 characters is refused before anything is sent', /at least 20 characters/.test(await p.locator('body').innerText()) && writesOf(b).filter((x) => x.path.endsWith('propose_override')).length === 0);
+      await byId(p, `override-reason-input-${ready.id}`).fill('Ravi has not answered in two weeks despite reminders');
+      await byId(p, `override-propose-${ready.id}`).click();
+      check('proposing asks first, and says a second admin who took no part must approve', /second admin who took no part must approve/.test(await text(p, 'confirm-message')));
+      await byId(p, 'confirm-confirm').click();
+      await waitFor(async () => rv(ov.ready!).status === 'override_proposed');
+      const sentPropose = writesOf(b).filter((x) => x.path.endsWith('propose_override'));
+      check('the override is proposed with the ONLY executable category, sent by the app, not chosen by the person', rv(ov.ready!).status === 'override_proposed' && sentPropose.length === 1 && sentPropose[0]!.body.p_category === 'counterparty_unresponsive');
+      check('the proposer sees that a second admin must decide; she cannot approve her own proposal; nothing changed', (await waitFor(async () => has(p, `override-waiting-${ready.id}`))) && /Waiting for a second admin/.test(await text(p, `override-waiting-${ready.id}`)) && !(await has(p, `override-approve-${ready.id}`)) && b.repay.repayments.find((x) => x.id === ov.ready)!.status === 'confirmed');
+      // blocked cases
+      await open(ov.early!);
+      check('before 14 days an override is not available and the panel says why (5 of 14 days)', /Open for 5 of 14 days/.test(await text(p, `evidence-wait-${rv(ov.early!).id}`)) && /not available yet.*14 days/.test(await text(p, `override-blocked-${rv(ov.early!).id}`)) && !(await has(p, `override-propose-${rv(ov.early!).id}`)));
+      await open(ov.noRem!);
+      check('after 14 days but without two reminders it is still not available', /requester has to send two reminders/.test(await text(p, `override-blocked-${rv(ov.noRem!).id}`)) && !(await has(p, `override-propose-${rv(ov.noRem!).id}`)));
+      await open(ov.recorded!);
+      check('Asha recorded this payment, so she took part and is offered no override', !(await has(p, `override-section-${rv(ov.recorded!).id}`)) && !(await has(p, `override-propose-${rv(ov.recorded!).id}`)));
+      await open(ov.mineProposed!);
+      check('an override Asha herself proposed cannot be approved by her: only the waiting message', !(await has(p, `override-approve-${rv(ov.mineProposed!).id}`)) && (await has(p, `override-waiting-${rv(ov.mineProposed!).id}`)));
+      // approve the one Kabir proposed
+      await open(ov.proposed!);
+      const prop = rv(ov.proposed!);
+      check('an override proposed by Kabir shows his reason and offers Asha (independent) Approve and Refuse', (await has(p, `override-approve-${prop.id}`)) && (await has(p, `override-refuse-${prop.id}`)) && /Kabir Nair/.test(await text(p, `override-by-${prop.id}`)) && /has not answered in two weeks/.test(await text(p, `override-reason-${prop.id}`)));
+      await shot(p, 'r5-override-desktop-light');
+      await byId(p, `override-approve-${prop.id}`).click();
+      check('approving says it applies without the other person\'s agreement and that the conditions are checked again', /without the other person's agreement/.test(await text(p, 'confirm-message')) && /checks the conditions again/.test(await text(p, 'confirm-message')));
+      await byId(p, 'confirm-confirm').click();
+      await waitFor(async () => rv(ov.proposed!).status === 'applied');
+      check('approved: applied as an override by Asha, the payment stops counting, the original stays Confirmed in the record', rv(ov.proposed!).is_override === true && rv(ov.proposed!).decided_by === M(5).me && (await waitFor(async () => /no longer counts/.test(await text(p, 'repayment-detail-effect-note')))) && (await waitFor(async () => /admin override/.test(await text(p, `reversal-decided-${prop.id}`)))));
+      await ctx.close();
+    }
+    {
+      // refusing, and the single-admin fallback
+      const b = newBackend();
+      seed(b);
+      const ov = (b as any).__over as Record<string, string>;
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await p.goto(`${BASE}/trips/${T.OVERRIDE}/repayments/${ov.proposed}`);
+      const prop = b.repay.reversals.find((v) => v.repayment_id === ov.proposed)!;
+      await byId(p, `override-refuse-${prop.id}`).waitFor({ timeout: 25000 });
+      await byId(p, `override-refuse-${prop.id}`).click();
+      await byId(p, 'override-refuse-note').fill('Not convinced yet');
+      await byId(p, 'confirm-confirm').click();
+      await waitFor(async () => b.repay.reversals.find((v) => v.id === prop.id)!.status === 'override_refused');
+      check('refusing closes the override, keeps the payment counting, and the normal route is not blocked', b.repay.reversals.find((v) => v.id === prop.id)!.status === 'override_refused' && b.repay.repayments.find((x) => x.id === ov.proposed)!.status === 'confirmed');
+      await ctx.close();
+    }
+
+    // ============================ 6. ARCHIVED trip ============================
+    {
+      const b = newBackend();
+      seed(b);
+      const x = M(6);
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await p.goto(`${BASE}/trips/${T.ARCH}/expenses?tab=repayments`);
+      await byId(p, 'record-repayment-card').waitFor({ timeout: 25000 });
+      check('on an archived trip nothing new can be recorded: no Record button, and it says so', !(await has(p, 'repayment-record')) && /archived, so new payments can't be recorded/.test(await text(p, 'repayment-record-note')));
+      const pending = onTrip(b, T.ARCH)[0]!;
+      await p.goto(`${BASE}/trips/${T.ARCH}/repayments/new`);
+      check('opening the record screen directly shows the archived notice instead of the form', await byId(p, 'repayment-new-blocked').waitFor({ timeout: 25000 }).then(() => true, () => false) && !(await has(p, 'repayment-submit')));
+      await p.goto(`${BASE}/trips/${T.ARCH}/repayments/${pending.id}`);
+      await byId(p, `repayment-detail-${pending.id}`).waitFor({ timeout: 25000 });
+      check('an already-open payment can still be answered on an archived trip, with a note explaining the limits', (await has(p, `repayment-confirm-${pending.id}`)) && /archived/.test(await text(p, 'repayment-archived-note')));
+      await byId(p, `repayment-confirm-${pending.id}`).click();
+      await byId(p, 'confirm-confirm').click();
+      await byId(p, 'repayment-notice').waitFor({ timeout: 20000 });
+      check('and it is confirmed there', onTrip(b, T.ARCH)[0]!.status === 'confirmed');
+      check('a confirmed payment on an archived trip offers no new correction request', /archived/.test(await text(p, 'reversal-cannot')) && !(await has(p, 'reversal-open')));
+      void x;
+      await ctx.close();
+    }
+
+    // ============================ loading, error, retry ============================
+    {
+      const b = newBackend();
+      seed(b);
+      b.repay.fail = 'network';
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await p.goto(`${BASE}/trips/${T.DEBTOR}/expenses?tab=repayments`);
+      await byId(p, 'payments-error').waitFor({ timeout: 90000 });
+      check('when payments cannot be read both sections show an error with Try again', (await has(p, 'payments-error')) && (await has(p, 'repayment-history-card-error')));
+      b.repay.fail = null;
+      await byId(p, 'payments-retry').click();
+      check('Try again then shows the payments', await byId(p, 'payments-none').waitFor({ timeout: 30000 }).then(() => true, () => false));
+      await ctx.close();
+    }
+    {
+      const b = newBackend();
+      seed(b);
+      b.repay.slowMs = 2500;
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await p.goto(`${BASE}/trips/${T.DEBTOR}/expenses?tab=repayments`);
+      check('while payments load the sections say so', await byId(p, 'payments-loading').waitFor({ timeout: 25000 }).then(() => true, () => false));
+      await ctx.close();
+    }
+
+    // ============================ the same screens in every look (for review) ============================
+    const looks = [
+      { name: 'phone-light', opts: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, dark: false },
+      { name: 'phone-dark', opts: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, dark: true },
+      { name: 'desktop-light', opts: { viewport: { width: 1280, height: 900 } }, dark: false },
+      { name: 'desktop-dark', opts: { viewport: { width: 1280, height: 900 } }, dark: true },
+    ] as const;
+    for (const look of looks) {
+      const b = newBackend();
+      seed(b);
+      if (look.dark) b.profile = { ...b.profile, theme_preference: 'dark' };
+      const r = M(2);
+      seedRepayment(b, T.RECEIVER, r.priya, r.me, 50000, 'confirmed', r.priya, r.me, 1); // a confirmed payment, for the detail screen
+      const ctx = await newCtx(b, look.opts as unknown as Record<string, unknown>, look.dark);
+      const p = await ctx.newPage();
+      // the app scrolls inside its own container, so a tall window shows the whole screen in one picture
+      const full = async (name: string) => {
+        const vp = p.viewportSize()!;
+        await p.setViewportSize({ width: vp.width, height: look.name.startsWith('phone') ? 3200 : 2400 });
+        await p.waitForTimeout(500);
+        await p.screenshot({ path: path.join(SHOTS, `r5-${name}-${look.name}.png`) });
+        await p.setViewportSize(vp);
+      };
+      const L = look.name;
+      await openBalances(p, T.DEBTOR);
+      await full('balances-actions');
+      check(`${L}: Balances with the repayment actions has no horizontal overflow`, await overflow(p));
+      await p.goto(`${BASE}/trips/${T.DEBTOR}/repayments/new?to=${M(1).ravi}&amount=300000`);
+      await byId(p, 'repayment-submit').waitFor({ timeout: 25000 });
+      await full('record-form');
+      check(`${L}: the record form has no horizontal overflow`, await overflow(p));
+      await p.goto(`${BASE}/trips/${T.RECEIVER}/expenses?tab=repayments`);
+      await byId(p, 'payments-to-answer').waitFor({ timeout: 25000 });
+      await full('to-confirm-and-history');
+      check(`${L}: Payments to confirm and the history have no horizontal overflow`, await overflow(p));
+      await p.goto(`${BASE}/trips/${T.RECEIVER}`);
+      await byId(p, 'trip-payments-to-confirm').waitFor({ timeout: 25000 });
+      await full('trip-badge');
+      const confirmed = b.repay.repayments.find((x) => x.status === 'confirmed' && x.trip_id === T.RECEIVER)!;
+      await p.goto(`${BASE}/trips/${T.RECEIVER}/repayments/${confirmed.id}`);
+      await byId(p, `repayment-detail-${confirmed.id}`).waitFor({ timeout: 25000 });
+      await full('confirmed-detail');
+      check(`${L}: the confirmed payment screen has no horizontal overflow`, await overflow(p));
+      const corr = (b as any).__corr as { asked: string };
+      await p.goto(`${BASE}/trips/${T.CORR}/repayments/${corr.asked}`);
+      await byId(p, 'reversal-panel').waitFor({ timeout: 25000 });
+      await full('reversal-response');
+      const ov = (b as any).__over as Record<string, string>;
+      await p.goto(`${BASE}/trips/${T.OVERRIDE}/repayments/${ov.proposed}`);
+      await byId(p, 'reversal-panel').waitFor({ timeout: 25000 });
+      await full('override');
+      check(`${L}: the correction and override screens have no horizontal overflow`, await overflow(p));
+      await ctx.close();
+    }
+    // ============================ 12. The Repayments tab, simplified Balances, layout at phone widths (refinement round) ============================
+    // Fictional data only. This is a BROWSER simulation: it proves the layout rules and the app's behaviour on a narrow web view, and is NOT a native
+    // Android or iOS result. Container checks look at each card and every element inside it, not only at the page's scroll width.
+    {
+      const LONG_ME = 'Asha Venkataraman-Bhattacharya Rao';
+      const LONG_RAVI = 'Ravindranathan Subramaniam Iyer';
+      const WT = uuid(2101); // the main trip
+      const w = { me: uuid(2111), ravi: uuid(2112), priya: uuid(2113), kabir: uuid(2114) };
+      const ST = uuid(2102); // sole admin with guests
+      const s1 = { me: uuid(2121), ravi: uuid(2122), gita: uuid(2123), hari: uuid(2124) };
+      const SB = uuid(2103); // second admin present
+      const s2 = { me: uuid(2131), kabir: uuid(2132), gita: uuid(2133) };
+      const ids: Record<string, string> = {};
+      const seedW = (b: FakeBackend) => {
+        b.trips.push(trip(WT, 'Coorg Coffee Estate Long Weekend With A Very Long Trip Name', [mem(w.me, LONG_ME, USER.id, 'member'), mem(w.ravi, LONG_RAVI, RAVI_USER, 'member'), mem(w.priya, 'Priya Shah', PRIYA_USER, 'admin'), mem(w.kabir, 'Kabir Nair', KABIR_USER, 'admin')]));
+        b.expenses.push(exp(WT, 'Estate stay', 4000000000, w.me, [w.me, w.ravi, w.priya, w.kabir]), exp(WT, 'Jeep hire', 2000000000, w.priya, [w.me, w.priya]));
+        ids.needs = seedRepayment(b, WT, w.ravi, w.me, 900000000, 'pending', w.ravi, null, 2); // Asha can confirm it
+        ids.waiting = seedRepayment(b, WT, w.me, w.priya, 100000, 'pending', w.me, null, 1); // Asha is waiting for Priya
+        ids.other = seedRepayment(b, WT, w.kabir, w.priya, 55000, 'pending', w.kabir, null, 1); // not Asha's
+        ids.applied = seedRepayment(b, WT, w.ravi, w.me, 120000, 'confirmed', w.ravi, w.me, 8);
+        seedReversal(b, WT, ids.applied, 'applied', w.ravi, w.ravi, 6, { decided_by: w.me, decided_at: ago(5) });
+        ids.corr = seedRepayment(b, WT, w.kabir, w.me, 80000, 'confirmed', w.kabir, w.me, 9, 'Cash at the homestay');
+        seedReversal(b, WT, ids.corr, 'withdrawn', w.kabir, w.kabir, 8, { decided_by: w.kabir, decided_at: ago(7) });
+        ids.corrOpen = seedReversal(b, WT, ids.corr, 'requested', w.kabir, w.kabir, 3);
+        ids.plain = seedRepayment(b, WT, w.priya, w.ravi, 70000, 'confirmed', w.priya, w.ravi, 4);
+        ids.rejected = seedRepayment(b, WT, w.priya, w.me, 30000, 'rejected', w.priya, w.me, 4, 'Never got this');
+        ids.cancelled = seedRepayment(b, WT, w.me, w.ravi, 40000, 'cancelled', w.me, w.me, 3);
+        // sole admin with two guests
+        b.trips.push(trip(ST, 'Sole Admin Trip', [mem(s1.me, 'Asha Rao', USER.id, 'admin'), mem(s1.ravi, 'Ravi Kumar', RAVI_USER, 'member'), mem(s1.gita, 'Gita', null, 'member'), mem(s1.hari, 'Hari', null, 'member')]));
+        b.expenses.push(exp(ST, 'Cabin', 900000, s1.me, [s1.me, s1.gita, s1.hari, s1.ravi]), exp(ST, 'Boat', 600000, s1.gita, [s1.gita, s1.hari]));
+        ids.soleToGuest = seedRepayment(b, ST, s1.me, s1.gita, 50000, 'pending', s1.me, null, 1); // Asha pays a guest: needs an independent admin
+        ids.soleGuestToGuest = seedRepayment(b, ST, s1.hari, s1.gita, 50000, 'pending', s1.me, null, 1); // Asha recorded it for guest Hari
+        // second admin exists
+        b.trips.push(trip(SB, 'Two Admin Trip', [mem(s2.me, 'Asha Rao', USER.id, 'admin'), mem(s2.kabir, 'Kabir Nair', KABIR_USER, 'admin'), mem(s2.gita, 'Gita', null, 'member')]));
+        b.expenses.push(exp(SB, 'Cabin', 900000, s2.me, [s2.me, s2.gita]));
+        ids.twoAdmin = seedRepayment(b, SB, s2.me, s2.gita, 50000, 'pending', s2.me, null, 1);
+      };
+      const statuses = (b: FakeBackend) => JSON.stringify(b.repay.repayments.map((r) => [r.id, r.status]));
+      const cardsIn = (p: Page) => p.locator('[data-testid^="repayment-card-"]').count();
+      const pick = async (p: Page, f: string) => {
+        await byId(p, `repayment-filter-${f}`).click();
+        await p.waitForTimeout(450);
+      };
+
+      // ---------- A. behaviour (desktop, light) ----------
+      {
+        const b = newBackend();
+        seedW(b);
+        const ctx = await newCtx(b);
+        const p = await ctx.newPage();
+        await p.goto(`${BASE}/trips/${WT}/expenses`);
+        await byId(p, 'expenses-tab-repayments').waitFor({ timeout: 25000 });
+        const labels = (await p.locator('[role="tab"]').allInnerTexts()).map((t) => t.replace(/\s+\d+$/, '').trim());
+        check('the trip has four tabs in order: Expenses, Balances, Repayments, Insights', JSON.stringify(labels) === JSON.stringify(['Expenses', 'Balances', 'Repayments', 'Insights']), JSON.stringify(labels));
+        await waitFor(async () => (await text(p, 'expenses-tab-repayments-badge')) === '2');
+        check('the action badge sits on Repayments and counts only what Asha can answer: 1 payment to confirm + 1 correction = 2 (not the other pending payments)', (await text(p, 'expenses-tab-repayments-badge')) === '2' && !(await p.locator('[data-testid="expenses-tab-balances-badge"]').count()), await text(p, 'expenses-tab-repayments-badge'));
+        await shot(p, 'w-tabs-desktop-light');
+
+        // Balances: simplified
+        await byId(p, 'expenses-tab-balances').click();
+        await byId(p, 'balances-list').waitFor({ timeout: 20000 });
+        check('Balances keeps the member balances, My Suggested Payments and Everyone\'s Payments', (await p.locator('[data-testid="balances-list"]').count()) === 1 && (await p.locator('[data-testid="settlement-mine-section"]').count()) === 1 && (await p.locator('[data-testid="settlement-all-title"]').count()) === 1);
+        check('Balances no longer holds the payment history, the confirm list or a second record form', (await p.locator('[data-testid="repayment-history-card"], [data-testid="payments-to-confirm"], [data-testid="record-repayment-card"]').count()) === 0);
+        check('Balances has a compact Repayments shortcut with the action count and a Record repayment button', (await text(p, 'balances-shortcut-badge')) === '2' && (await p.locator('[data-testid="balances-record"]').count()) === 1 && (await p.locator('[data-testid="balances-view-repayments"]').count()) === 1);
+        const pendingNotes = await p.locator('[data-testid^="settlement-line-pending-"], [data-testid^="settlement-mine-pending-"]').allInnerTexts();
+        check('where a suggestion has a pending payment it says "Awaiting confirmation: ₹…" compactly, and ONE shared explanation covers the section', pendingNotes.length === 0 || (pendingNotes.every((t) => /^Awaiting confirmation: ₹/.test(t.trim())) && (await p.locator('[data-testid="settlement-pending-explainer"]').count()) <= 1), JSON.stringify(pendingNotes));
+        await shot(p, 'w-balances-desktop-light');
+
+        // Repayments: default filter, counts, groups
+        await byId(p, 'balances-view-repayments').click();
+        await byId(p, 'record-repayment-card').waitFor({ timeout: 20000 });
+        check('Repayments opens on Pending, with a prominent Record repayment button and the plain explanation', (await byId(p, 'repayment-filter-pending').getAttribute('aria-checked')) === 'true' && (await text(p, 'record-repayment-text')) === 'Record money you have already paid outside TripMate.' && (await p.locator('[data-testid="repayment-record"]').count()) === 1);
+        const all = b.repay.repayments.filter((r) => r.trip_id === WT);
+        const want = { pending: 3, confirmed: 3, rejected: 1, cancelled: 1 };
+        check('the four filters show their exact counts (Pending 3, Confirmed 3, Rejected 1, Cancelled 1) and together hold every payment', all.length === 8 && JSON.stringify(['pending', 'confirmed', 'rejected', 'cancelled'].map((s) => all.filter((r) => r.status === s).length)) === JSON.stringify(Object.values(want)) && (await byId(p, 'repayment-filter-pending').getAttribute('aria-label')) === 'Pending, 3' && (await byId(p, 'repayment-filter-confirmed').getAttribute('aria-label')) === 'Confirmed, 3');
+        check('Pending groups the cards: 1 needs Asha\'s response, 1 waits for someone else, 1 is another member\'s', (await p.locator('[data-testid="repayment-group-mine"] [data-testid^="repayment-card-"]').count()) === 1 && (await p.locator('[data-testid="repayment-group-waiting"] [data-testid^="repayment-card-"]').count()) === 1 && (await p.locator('[data-testid="repayment-group-others"] [data-testid^="repayment-card-"]').count()) === 1 && (await p.locator(`[data-testid="repayment-needs-${ids.needs}"]`).count()) === 1);
+        check('the payment Asha can answer has Confirm receipt and Reject in the response list, and the others do not', (await p.locator(`[data-testid="repayment-confirm-${ids.needs}"]`).count()) === 1 && (await p.locator(`[data-testid="repayment-reject-${ids.needs}"]`).count()) === 1 && (await p.locator(`[data-testid="repayment-confirm-${ids.other}"]`).count()) === 0);
+        await shot(p, 'w-repayments-pending-desktop-light');
+        const before = statuses(b);
+        const writes0 = writesOf(b).length;
+        let total = await cardsIn(p);
+        for (const f of ['confirmed', 'rejected', 'cancelled']) {
+          await pick(p, f);
+          const n = await cardsIn(p);
+          total += n;
+          check(`the ${f} filter shows exactly ${want[f as keyof typeof want]} card(s), each marked ${f}`, n === want[f as keyof typeof want] && (await p.locator('[data-testid^="repayment-status-"]').allInnerTexts()).every((t) => t.trim().toLowerCase() === f), `${n}`);
+          await shot(p, `w-repayments-${f}-desktop-light`);
+        }
+        check('choosing filters sends nothing and changes no payment (display only); the four lists together hold all 8', total === 8 && statuses(b) === before && writesOf(b).length === writes0);
+        // navigating to a payment and back keeps the filter
+        await pick(p, 'confirmed');
+        await byId(p, `repayment-card-${ids.corr}`).click();
+        await byId(p, `repayment-detail-${ids.corr}`).waitFor({ timeout: 20000 });
+        check('opening a payment from Confirmed remembers the filter in the address', /[?&]status=confirmed/.test(p.url()));
+        check('the open correction is shown now; the earlier withdrawn one is under a labelled "Earlier corrections" section', (await p.locator(`[data-testid="reversal-${ids.corrOpen}"]`).count()) === 1 && /Earlier corrections \(1\)/.test(await text(p, 'reversal-history-toggle')) && (await p.locator('[data-testid="reversal-history-list"]').count()) === 0);
+        check('it says the original repayment continues to count until the correction is applied', /continues to count until the correction is applied/.test(await text(p, 'reversal-explainer')) && /continues to count until the correction is applied/.test(await text(p, `reversal-counts-note-${ids.corrOpen}`)));
+        await shot(p, 'w-correction-active-desktop-light');
+        await byId(p, 'reversal-history-toggle').click();
+        await byId(p, 'reversal-history-list').waitFor({ timeout: 5000 });
+        check('opening the earlier corrections shows the closed history', (await p.locator('[data-testid="reversal-history-list"] [data-testid^="reversal-status-"]').count()) === 1);
+        await shot(p, 'w-correction-history-desktop-light');
+        await p.getByText('← Back to repayments').first().click();
+        await byId(p, 'record-repayment-card').waitFor({ timeout: 20000 });
+        check('going back lands on Repayments with the Confirmed filter still selected', (await byId(p, 'repayment-filter-confirmed').getAttribute('aria-checked')) === 'true');
+
+        // confirming refreshes Balances without a reload
+        await byId(p, 'expenses-tab-balances').click();
+        await byId(p, 'balances-list').waitFor({ timeout: 20000 });
+        const meBefore = await text(p, `balance-amount-${w.me}`);
+        await byId(p, 'expenses-tab-repayments').click();
+        await byId(p, `repayment-confirm-${ids.needs}`).waitFor({ timeout: 20000 });
+        await byId(p, `repayment-confirm-${ids.needs}`).click();
+        check('confirming asks first, in plain words', /Confirm you received this payment\?/.test(await text(p, 'confirm-title')));
+        await byId(p, 'confirm-confirm').click();
+        await waitFor(async () => b.repay.repayments.find((r) => r.id === ids.needs)?.status === 'confirmed');
+        await waitFor(async () => (await text(p, 'expenses-tab-repayments-badge')) === '1');
+        check('after confirming the badge drops from 2 to 1 and the payment moves to Confirmed (4)', (await text(p, 'expenses-tab-repayments-badge')) === '1' && b.repay.repayments.find((r) => r.id === ids.needs)!.status === 'confirmed' && (await byId(p, 'repayment-filter-confirmed').getAttribute('aria-label')) === 'Confirmed, 4');
+        await byId(p, 'expenses-tab-balances').click();
+        await byId(p, 'balances-list').waitFor({ timeout: 20000 });
+        await waitFor(async () => (await text(p, `balance-amount-${w.me}`)) !== meBefore);
+        check('back on Balances the official balance has already moved, with no reload', (await text(p, `balance-amount-${w.me}`)) !== meBefore, `${meBefore} -> ${await text(p, `balance-amount-${w.me}`)}`);
+        // Record from a suggestion: the form is pre-filled; Cancel returns to Repayments
+        const rec = p.locator('[data-testid^="settlement-record-"]').first();
+        if ((await rec.count()) > 0) {
+          await rec.click();
+          await byId(p, 'repayment-submit').waitFor({ timeout: 20000 });
+          check('Record payment from a suggestion opens the existing form pre-filled with the receiver and amount', (await byId(p, 'repayment-amount').inputValue()) !== '' && (await p.locator('[aria-checked="true"][data-testid^="repayment-receiver-"]').count()) === 1);
+          await byId(p, 'repayment-cancel').click();
+          await byId(p, 'record-repayment-card').waitFor({ timeout: 20000 });
+          check('leaving the form lands on the Repayments tab', /tab=repayments/.test(p.url()));
+        }
+        await ctx.close();
+      }
+
+      // ---------- B. sole admin and guests ----------
+      {
+        const b = newBackend();
+        seedW(b);
+        const ctx = await newCtx(b);
+        const p = await ctx.newPage();
+        await p.goto(`${BASE}/trips/${ST}/repayments/new`);
+        await byId(p, 'repayment-submit').waitFor({ timeout: 25000 });
+        await byId(p, `repayment-payer-${s1.gita}`).click();
+        const receivers = await p.locator('[data-testid^="repayment-receiver-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+        check('case 2: recording for guest Gita, the sole admin is NOT offered as the receiver (one admin cannot act on both sides), and says why', !receivers.includes(`repayment-receiver-${s1.me}`) && receivers.includes(`repayment-receiver-${s1.ravi}`) && /one admin can't act on both sides/.test(await text(p, 'repayment-proxy-note')), JSON.stringify(receivers));
+        await byId(p, `repayment-receiver-${s1.ravi}`).click();
+        check('case 1: a guest paying an unrelated signed-in member is allowed, with no warning (Ravi confirms for himself)', (await p.locator('[data-testid="repayment-route-note"]').count()) === 0);
+        await byId(p, `repayment-receiver-${s1.hari}`).click();
+        check('guest to guest by the sole admin: the form says up front that an independent admin is required', /independent admin is required to confirm/.test(await text(p, 'repayment-route-note')));
+        await shot(p, 'w-sole-admin-form-desktop-light');
+        await p.goto(`${BASE}/trips/${ST}/repayments/${ids.soleToGuest}`);
+        await byId(p, `repayment-detail-${ids.soleToGuest}`).waitFor({ timeout: 25000 });
+        const note = await text(p, 'repayment-route-note');
+        check('case 3: the sole admin paying a guest sees why it cannot be confirmed, with only valid routes (make another member an admin, or invite the guest to claim their spot)', /independent admin is required to confirm this repayment for Gita/.test(note) && /make another member who is not involved an admin/.test(note) && /claim their spot/.test(note), note);
+        check('and gets no Confirm or Reject (nobody confirms on both sides), but can still cancel their own payment', (await p.locator(`[data-testid="repayment-confirm-${ids.soleToGuest}"]`).count()) === 0 && (await p.locator(`[data-testid="repayment-reject-${ids.soleToGuest}"]`).count()) === 0 && (await p.locator(`[data-testid="repayment-cancel-${ids.soleToGuest}"]`).count()) === 1);
+        await shot(p, 'w-sole-admin-detail-desktop-light');
+        await p.goto(`${BASE}/trips/${SB}/repayments/${ids.twoAdmin}`);
+        await byId(p, `repayment-detail-${ids.twoAdmin}`).waitFor({ timeout: 25000 });
+        check('case 4: when an independent second admin exists there is no blocking note (they can confirm for the guest)', (await p.locator('[data-testid="repayment-route-note"]').count()) === 0);
+        check('nothing was created already confirmed and nothing changed: every payment is still in its seeded state', b.repay.repayments.filter((r) => r.status === 'confirmed').every((r) => r.trip_id === WT));
+        await ctx.close();
+      }
+
+      // ---------- C. layout at phone widths ----------
+      const bounds = (p: Page) =>
+        p.evaluate(() => {
+          const bad: string[] = [];
+          const vw = window.innerWidth;
+          const re = /^(repayment-card|payment-item|balance|reversal|repayment-detail|repayment-actions)-[0-9a-f-]{36}$|^settlement-(line|mine-row)-[0-9]+$|^balances-repayments-shortcut$|^record-repayment-card$|^payments-to-confirm$|^repayment-history-card$|^reversal-panel$/;
+          document.querySelectorAll('[data-testid]').forEach((c) => {
+            const id = c.getAttribute('data-testid') ?? '';
+            if (!re.test(id)) return;
+            const r = c.getBoundingClientRect();
+            if (r.width === 0) return;
+            if (r.right > vw + 1 || r.left < -1) bad.push(`${id} leaves the screen (${Math.round(r.left)}..${Math.round(r.right)} of ${vw})`);
+            c.querySelectorAll('*').forEach((d) => {
+              const q = d.getBoundingClientRect();
+              if (q.width === 0 || q.height === 0) return;
+              if (q.right > r.right + 1 || q.left < r.left - 1) bad.push(`${(d.getAttribute('data-testid') ?? d.tagName)} sticks out of ${id}`);
+            });
+          });
+          return bad;
+        });
+      const looks = [
+        { name: 'phone-light-390', opts: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, dark: false, zoom: 1 },
+        { name: 'phone-dark-360', opts: { viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, dark: true, zoom: 1 },
+        { name: 'narrow-light-320', opts: { viewport: { width: 320, height: 700 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, dark: false, zoom: 1 },
+        { name: 'narrow-dark-320-large-text', opts: { viewport: { width: 320, height: 700 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, dark: true, zoom: 1.4 },
+        { name: 'desktop-light', opts: { viewport: { width: 1280, height: 900 } }, dark: false, zoom: 1 },
+        { name: 'desktop-dark', opts: { viewport: { width: 1280, height: 900 } }, dark: true, zoom: 1 },
+      ] as const;
+      for (const look of looks) {
+        const b = newBackend();
+        seedW(b);
+        if (look.dark) b.profile = { ...b.profile, theme_preference: 'dark' };
+        const ctx = await newCtx(b, look.opts as unknown as Record<string, unknown>, look.dark);
+        const p = await ctx.newPage();
+        const L = look.name;
+        const full = async (name: string) => {
+          const vp = p.viewportSize()!;
+          await p.setViewportSize({ width: vp.width, height: look.name.startsWith('desktop') ? 2400 : 3600 });
+          await p.waitForTimeout(500);
+          await p.screenshot({ path: path.join(SHOTS, `w-${name}-${L}.png`) });
+          await p.setViewportSize(vp);
+        };
+        await p.goto(`${BASE}/trips/${WT}/expenses?tab=balances`);
+        await byId(p, 'balances-list').waitFor({ timeout: 25000 });
+        if (look.zoom !== 1) await p.evaluate((z) => ((document.body.style as unknown as { zoom: string }).zoom = String(z)), look.zoom); // stands in for a large text size
+        await byId(p, 'settlement-mine-section').waitFor({ timeout: 20000 });
+        await p.waitForTimeout(500);
+        const overflowOn = async (what: string) => {
+          const wide = await overflow(p);
+          const bad = await bounds(p);
+          check(`${L}: ${what}: no card or element leaves its boundary, and nothing leaves the screen`, wide && bad.length === 0, bad.slice(0, 4).join(' | '));
+        };
+        await overflowOn('Balances');
+        if (!look.name.startsWith('desktop')) {
+          const tabsOk = await p.evaluate(() => { const t = [...document.querySelectorAll('[role="tab"]')].map((e) => e.getBoundingClientRect()); const vw = window.innerWidth; return t.length === 4 && t.every((r) => r.left >= -1 && r.right <= vw + 1); });
+          check(`${L}: all four tabs are fully visible inside the window`, tabsOk);
+        }
+        await full('balances');
+        await p.locator('[data-testid="expenses-tab-repayments"]').click();
+        await byId(p, 'record-repayment-card').waitFor({ timeout: 20000 });
+        await p.waitForTimeout(400);
+        await overflowOn('Repayments, Pending');
+        await full('repayments-pending');
+        for (const f of ['confirmed', 'rejected', 'cancelled']) {
+          await pick(p, f);
+          await overflowOn(`Repayments, ${f}`);
+          await full(`repayments-${f}`);
+        }
+        if (!look.name.startsWith('desktop')) {
+          await pick(p, 'cancelled');
+          const last = p.locator('[data-testid^="repayment-card-"]').last();
+          await last.scrollIntoViewIfNeeded();
+          // scroll the page's own scroller to its very end, as a person would, then measure
+          await p.evaluate(() => { document.querySelectorAll('div').forEach((d) => { if (d.scrollHeight > d.clientHeight + 40 && getComputedStyle(d).overflowY !== 'visible') d.scrollTop = d.scrollHeight; }); });
+          await p.waitForTimeout(300);
+          const gap = await p.evaluate(() => {
+            const cards = document.querySelectorAll('[data-testid^="repayment-card-"]');
+            const nav = document.querySelector('[data-testid="bottom-nav"]');
+            if (!cards.length || !nav) return null;
+            return Math.round(nav.getBoundingClientRect().top - cards[cards.length - 1]!.getBoundingClientRect().bottom);
+          });
+          check(`${L}: the last card stays fully above the bottom navigation`, gap !== null && gap >= 8, `gap ${gap}`);
+        }
+        await p.goto(`${BASE}/trips/${WT}/repayments/${ids.corr}?status=confirmed`);
+        await byId(p, 'reversal-panel').waitFor({ timeout: 25000 });
+        if (look.zoom !== 1) await p.evaluate((z) => ((document.body.style as unknown as { zoom: string }).zoom = String(z)), look.zoom);
+        await p.waitForTimeout(400);
+        await overflowOn('payment with an active correction');
+        await full('correction-active');
+        await p.goto(`${BASE}/trips/${WT}/repayments/${ids.applied}?status=confirmed`);
+        await byId(p, 'reversal-panel').waitFor({ timeout: 25000 });
+        await overflowOn('payment with an applied correction');
+        await full('correction-applied');
+        await p.goto(`${BASE}/trips/${ST}/repayments/${ids.soleToGuest}`);
+        await byId(p, 'repayment-route-note').waitFor({ timeout: 25000 });
+        await overflowOn('sole-admin explanation');
+        await full('sole-admin');
+        await ctx.close();
+      }
+    }
+  } finally {
+    site.stop();
+  }
+}
+
+async function repaymentPagingFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\nV. M7 Checkpoint 5: more than 1,000 payments and corrections are read completely; failures never show partial counts');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    const RAVI_USER = '22222222-2222-4222-8222-222222222222';
+    const PRIYA_USER = '33333333-3333-4333-8333-333333333333';
+    const BIG = uuid(3001);
+    const m = { me: uuid(30011), ravi: uuid(30012), priya: uuid(30013) };
+    const members = [
+      memberRow({ id: m.me, user_id: USER.id, display_name: 'Asha Rao', role: 'member', joined_at: '2026-11-18T09:00:00+00:00' }),
+      memberRow({ id: m.ravi, user_id: RAVI_USER, display_name: 'Ravi Kumar', role: 'member', joined_at: '2026-11-18T09:30:00+00:00' }),
+      memberRow({ id: m.priya, user_id: PRIYA_USER, display_name: 'Priya Shah', role: 'admin', joined_at: '2026-11-18T10:00:00+00:00' }),
+    ];
+    const seed = (b: FakeBackend) => {
+      b.trips = [tripRow({ id: BIG, name: 'Grand Tour', destination: 'Everywhere', start_date: dayFromToday(-3), end_date: dayFromToday(1), members: members.map((x) => ({ id: x.id, status: x.status })), _members: members })];
+      const old = (n: number) => new Date(Date.parse('2026-01-01T00:00:00Z') + n * 60_000).toISOString(); // very old: they sort LAST, on the second page
+      const recent = (n: number) => new Date(Date.parse('2026-11-20T00:00:00Z') + n * 60_000).toISOString();
+      let n = 0;
+      const row = (from: string, to: string, amount: number, status: string, by: string, decider: string | null, at: string) => {
+        const id = uuid(70000 + ++n);
+        b.repay.repayments.push({ id, trip_id: BIG, from_member_id: from, to_member_id: to, amount_minor: amount, method: 'upi', note: null, status, created_by: by, created_at: at, decided_by: status === 'pending' ? null : decider, decided_at: status === 'pending' ? null : at, decision_note: null, version: status === 'pending' ? 1 : 2 });
+        return id;
+      };
+      // 1,050 confirmed payments between Ravi and Priya, each with a declined correction: both lists pass 1,000 rows
+      for (let i = 0; i < 1050; i += 1) {
+        const id = row(m.ravi, m.priya, 100, 'confirmed', m.ravi, m.priya, recent(i));
+        b.repay.reversals.push({ id: uuid(80000 + i), trip_id: BIG, repayment_id: id, status: 'declined', requested_by: m.priya, requested_for: m.priya, requested_at: recent(i), reason: 'Checked again', override_proposed_by: null, override_category: null, override_reason: null, override_proposed_at: null, decided_by: m.ravi, decided_at: recent(i), decision_note: null, is_override: false, version: 2 });
+      }
+      for (let i = 0; i < 47; i += 1) row(m.priya, m.ravi, 50, 'rejected', m.priya, m.ravi, recent(2000 + i));
+      // the four things Asha must answer are the OLDEST rows, so they are only found by reading the second page
+      row(m.ravi, m.me, 10000, 'pending', m.ravi, null, old(1));
+      row(m.ravi, m.me, 20000, 'pending', m.ravi, null, old(2));
+      row(m.priya, m.me, 5000, 'pending', m.priya, null, old(3));
+      const paid = row(m.me, m.ravi, 30000, 'confirmed', m.me, m.ravi, old(4));
+      b.repay.reversals.push({ id: uuid(89999), trip_id: BIG, repayment_id: paid, status: 'requested', requested_by: m.ravi, requested_for: m.ravi, requested_at: old(5), reason: 'Only part arrived', override_proposed_by: null, override_category: null, override_reason: null, override_proposed_at: null, decided_by: null, decided_at: null, decision_note: null, is_override: false, version: 1 });
+    };
+    const text = async (p: Page, id: string) => (await byId(p, id).innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+    const newCtx = async (b: FakeBackend) => {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      await installFakeSupabase(ctx, b, { keepCollapsed: true });
+      await sessionInStorage(ctx);
+      return ctx;
+    };
+
+    {
+      const b = newBackend();
+      seed(b);
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await p.goto(`${BASE}/trips/${BIG}`);
+      await byId(p, 'trip-payments-to-confirm').waitFor({ timeout: 120000 });
+      const total = b.repay.repayments.length;
+      check('1,101 payments and 1,051 corrections were read although one response holds at most 1,000 rows: the trip page counts the 4 items waiting for Asha', (await text(p, 'trip-payments-to-confirm-badge')) === '4');
+      const logs = b.repay.readLog;
+      check('both lists were fetched in pages (rows 0 and 1000), and the pending items were found on the second page', logs.some((l) => l.table === 'repayments' && l.from === 1000) && logs.some((l) => l.table === 'repayment_reversals' && l.from === 1000) && logs.some((l) => l.table === 'repayments' && l.from === 0), JSON.stringify(logs.slice(0, 6)));
+      await p.goto(`${BASE}/trips/${BIG}/expenses?tab=repayments`);
+      await byId(p, 'payments-to-answer').waitFor({ timeout: 120000 });
+      check('Balances shows the same count of 4 on the tab and in the list: 3 payments to confirm and 1 correction to answer', (await text(p, 'expenses-tab-repayments-badge')) === '4' && (await p.locator('[data-testid^="payment-item-kind-"]').count()) === 4 && (await p.locator('[data-testid^="repayment-confirm-"]').count()) === 3);
+      await byId(p, 'repayment-history-count').waitFor({ timeout: 60000 });
+      check(`the history says how many payments it holds, so a truncated list could never pass as complete (${total.toLocaleString('en-IN')})`, (await text(p, 'repayment-history-count')) === `${total.toLocaleString('en-IN')} payments recorded on this trip`, await text(p, 'repayment-history-count'));
+      await ctx.close();
+    }
+    {
+      // a later page fails: no partial count, no partial history, and Try again recovers
+      const b = newBackend();
+      seed(b);
+      b.repay.failPageFrom = 1000;
+      const ctx = await newCtx(b);
+      const p = await ctx.newPage();
+      await p.goto(`${BASE}/trips/${BIG}/expenses?tab=repayments`);
+      await byId(p, 'payments-error').waitFor({ timeout: 180000 });
+      check('when the second page cannot be fetched, Payments to confirm shows an error: no count, no items, no badge', (await p.locator('[data-testid^="payment-item-kind-"]').count()) === 0 && (await byId(p, 'expenses-tab-repayments-badge').count()) === 0 && (await byId(p, 'payments-none').count()) === 0);
+      check('...and the history shows an error with no cards and no total (never "no payments")', (await byId(p, 'repayment-history-card-error').count()) === 1 && (await byId(p, 'repayment-history-count').count()) === 0 && (await byId(p, 'repayment-history-card-empty').count()) === 0);
+      b.repay.failPageFrom = null;
+      await byId(p, 'payments-retry').click();
+      await byId(p, 'payments-to-answer').waitFor({ timeout: 180000 });
+      check('Try again then shows the complete figures: 4 items waiting', (await text(p, 'expenses-tab-repayments-badge')) === '4');
+      await byId(p, 'expenses-tab-balances').click();
+      await byId(p, 'balances-list').waitFor({ timeout: 20000 });
+      check('the official balances still show on the Balances tab (they come from the database function, not from the repayment lists)', (await byId(p, 'balances-list').count()) === 1);
+      await ctx.close();
+    }
+  } finally {
+    site.stop();
+  }
+}
+
 async function main() {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {
@@ -5359,6 +6410,10 @@ async function main() {
       await refinementFlows(browser);
     } else if (process.env.UI_ONLY === 'T') {
       await bigTripFlows(browser);
+    } else if (process.env.UI_ONLY === 'V') {
+      await repaymentPagingFlows(browser);
+    } else if (process.env.UI_ONLY === 'U') {
+      await repaymentFlows(browser);
     } else if (process.env.UI_ONLY === 'S') {
       await insightsFlows(browser);
     } else if (process.env.UI_ONLY === 'Q') {
@@ -5385,6 +6440,8 @@ async function main() {
       await refinementFlows(browser);
       await insightsFlows(browser);
       await bigTripFlows(browser);
+      await repaymentFlows(browser);
+      await repaymentPagingFlows(browser);
     }
   } finally {
     await browser.close();

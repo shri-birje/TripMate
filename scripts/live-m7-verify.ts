@@ -18,6 +18,7 @@
  *   - Every session is an ordinary signed-in client. Nothing uses a service role, a row-level-security bypass or direct table writes.
  */
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { describeLookup, findMember, judgeDoubleConfirm, normalizeMembers, type MemberRow } from './live-m7-members';
 
 const env = process.env;
 const need = (name: string): string => {
@@ -52,12 +53,12 @@ async function signIn(url: string, key: string, emailVar: string, passwordVar: s
   return { client, userId: data.user.id };
 }
 
-interface MemberRow { id: string; user_id: string | null; status: string }
 
-async function activeMembers(s: Session, tripId: string): Promise<MemberRow[]> {
+/** Everyone listed on the trip, current and former. A failed call is reported as a query failure, never as "not a member". */
+async function allMembers(s: Session, tripId: string): Promise<MemberRow[]> {
   const { data, error } = await s.client.rpc('list_trip_members', { p_trip_id: tripId });
-  if (error) throw new Error(`list_trip_members refused: ${error.message}`);
-  return (data as MemberRow[]).filter((m) => m.status === 'active');
+  if (error) throw new Error(`Could not read the trip's people (query failed: ${error.message})`);
+  return normalizeMembers(data);
 }
 
 /** Official nets as a map member id -> paise. */
@@ -67,7 +68,6 @@ async function netsOf(s: Session, tripId: string): Promise<Map<string, number>> 
   return new Map((data as { member_id: string; net_minor: number }[]).map((r) => [r.member_id, Number(r.net_minor)]));
 }
 const sumOf = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
-const today = () => new Date().toISOString().slice(0, 10);
 
 /** Everything a run needs to be sure it is on the right trip with the right people. */
 async function prepare() {
@@ -76,15 +76,20 @@ async function prepare() {
   assertPublishable(key);
   const tripId = need('M7_TEST_TRIP_ID');
   const a = await signIn(url, key, 'M7_A_EMAIL', 'M7_A_PASSWORD', 'Test A');
-  const trip = await a.client.from('trips').select('name, created_by').eq('id', tripId).maybeSingle();
+  const trip = await a.client.from('trips').select('name, created_by, start_date').eq('id', tripId).maybeSingle();
   if (trip.error || !trip.data) throw new Error('Trip not readable by Test A (check the trip id and membership)');
-  const row = trip.data as { name: string; created_by: string };
+  const row = trip.data as { name: string; created_by: string; start_date: string };
   if (!/^ZZ Test M7\b/.test(row.name)) throw new Error('Refused: the trip name must start with "ZZ Test M7"');
   if (row.created_by !== a.userId) throw new Error('Refused: Test A did not create this trip');
-  const ms = await activeMembers(a, tripId);
-  const memberA = ms.find((m) => m.user_id === a.userId)?.id;
-  if (!memberA) throw new Error('Test A is not an active member of the trip');
-  return { url, key, tripId, a, memberA, ms };
+  // look at ALL members (not only the active ones) so "not listed" and "not active" can be told apart, and check Test A is an admin
+  const all = await allMembers(a, tripId);
+  const lookA = findMember(all, a.userId);
+  const whyA = describeLookup('Test A', lookA, true);
+  if (whyA || !lookA.ok) throw new Error(whyA ?? 'Test A is not an active member of the trip');
+  const memberA = lookA.member.id;
+  // Fixture expenses use the trip's OWN start date, so no run depends on today's date or time zone (the database requires an expense date inside the trip).
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(row.start_date))) throw new Error("Could not read the trip's start date");
+  return { url, key, tripId, a, memberA, all, spentOn: String(row.start_date) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -151,13 +156,16 @@ async function assertEmpty(p: Awaited<ReturnType<typeof prepare>>) {
  * Official nets: A +₹800.00, B −₹400.00, C −₹400.00.
  */
 async function startingState(p: Awaited<ReturnType<typeof prepare>>, b: Session, c: Session) {
-  const memberB = p.ms.find((m) => m.user_id === b.userId)?.id;
-  const memberC = p.ms.find((m) => m.user_id === c.userId)?.id;
-  if (!memberB || !memberC) throw new Error('Test B and Test C must be active members of this trip');
+  const lookB = findMember(p.all, b.userId);
+  const lookC = findMember(p.all, c.userId);
+  const whyBC = describeLookup('Test B', lookB) ?? describeLookup('Test C', lookC);
+  if (whyBC || !lookB.ok || !lookC.ok) throw new Error(whyBC ?? 'Test B and Test C must be active members of this trip');
+  const memberB = lookB.member.id;
+  const memberC = lookC.member.id;
   const ids = { A: p.memberA, B: memberB, C: memberC };
   const expenseId = crypto.randomUUID();
   const created = await p.a.client.rpc('create_expense', {
-    p_trip_id: p.tripId, p_expense_id: expenseId, p_title: 'ZZ race dinner', p_amount_minor: 120000, p_spent_on: today(),
+    p_trip_id: p.tripId, p_expense_id: expenseId, p_title: 'ZZ race dinner', p_amount_minor: 120000, p_spent_on: p.spentOn,
     p_category_key: 'food', p_notes: null, p_split_method: 'equal', p_participants: [ids.A, ids.B, ids.C],
     p_payers: [{ member_id: ids.A, paid_minor: 120000 }], p_split_inputs: null,
   });
@@ -202,9 +210,18 @@ async function race(caseNo: string) {
       p.a.client.rpc('confirm_repayment', { p_trip_id: p.tripId, p_repayment_id: id, p_expected_version: v }),
       a2.client.rpc('confirm_repayment', { p_trip_id: p.tripId, p_repayment_id: id, p_expected_version: v }),
     ]);
-    const ok = [x, y].filter((r) => !r.error).length;
-    check('2: exactly one confirmation succeeds', ok === 1, `succeeded ${ok}`);
-    check('2: the other is refused with a state or version message', [x, y].some((r) => r.error && /version_conflict|repayment_not_pending/.test(r.error.message)));
+    // Both windows are the SAME person, so the window that runs second is a safe repeat of the same confirmation: the database (by design,
+    // ADR-066 idempotency) answers it with success and changed = false, and writes nothing. What must be true is that exactly ONE call
+    // actually made the change (changed = true), the other either changed nothing or was refused with a state or version message, and
+    // the stored row and history show a single confirmation.
+    const verdict = judgeDoubleConfirm(x, y);
+    check('2: exactly one call made the change (changed = true)', verdict.oneChanged, `changed by ${verdict.changedCount}`);
+    check('2: the other call changed nothing: a safe repeat (changed = false) or a state or version refusal', verdict.otherHarmless);
+    const stored = (await p.a.client.from('repayments').select('status, version, decided_by, decided_at').eq('id', id).maybeSingle()).data as { status: string; version: number; decided_by: string | null; decided_at: string | null } | null;
+    check('2: the stored payment is confirmed once: version 2, decided by Test A, with a decision time', !!stored && stored.status === 'confirmed' && stored.version === 2 && stored.decided_by === ids.A && !!stored.decided_at, JSON.stringify(stored));
+    const evs = ((await p.a.client.from('repayment_events').select('action, actor_member_id, represented_member_id').eq('repayment_id', id)).data ?? []) as { action: string; actor_member_id: string; represented_member_id: string }[];
+    const confirms = evs.filter((e) => e.action === 'repayment.confirm');
+    check('2: history has exactly one create and one confirm event (no duplicate), the confirm by Test A for the receiver', evs.filter((e) => e.action === 'repayment.create').length === 1 && confirms.length === 1 && confirms[0]!.actor_member_id === ids.A && confirms[0]!.represented_member_id === ids.A, JSON.stringify(evs.map((e) => e.action)));
     const after = await netsOf(p.a, p.tripId);
     check('2: the effect applied once: B 0.00, A +400.00, C −400.00; sum zero', after.get(ids.B) === 0 && after.get(ids.A) === 40000 && after.get(ids.C) === -40000 && sumOf(after) === 0, JSON.stringify([...after]));
   } else if (caseNo === '3') {
@@ -232,11 +249,11 @@ async function race(caseNo: string) {
     //                           Final: A +200.00, B +400.00, C −600.00.
     // Either way the payment is applied at most once, the stored status matches what happened, and the nets sum to zero.
     const id = idOfRecord(await record(b, ids.B, ids.A, 40000));
-    const exp = (await p.a.client.from('expenses').select('id, version').eq('trip_id', p.tripId).limit(1).maybeSingle()).data as { id: string; version: number };
+    const exp = (await p.a.client.from('expenses').select('id, version, spent_on').eq('trip_id', p.tripId).limit(1).maybeSingle()).data as { id: string; version: number; spent_on: string };
     const v = await versionOf(id);
     const [e, x] = await Promise.all([
       p.a.client.rpc('update_expense', {
-        p_trip_id: p.tripId, p_expense_id: exp.id, p_expected_version: exp.version, p_title: 'ZZ race dinner', p_amount_minor: 120000, p_spent_on: today(),
+        p_trip_id: p.tripId, p_expense_id: exp.id, p_expected_version: exp.version, p_title: 'ZZ race dinner', p_amount_minor: 120000, p_spent_on: exp.spent_on,
         p_category_key: 'food', p_notes: null, p_split_method: 'equal', p_participants: [ids.A, ids.C], p_payers: [{ member_id: ids.A, paid_minor: 120000 }], p_split_inputs: null,
       }),
       p.a.client.rpc('confirm_repayment', { p_trip_id: p.tripId, p_repayment_id: id, p_expected_version: v }),

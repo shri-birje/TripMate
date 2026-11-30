@@ -1251,7 +1251,7 @@ async function tripFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
 
     await byId(page, 'status-ongoing').waitFor({ timeout: 8000 });
     const text = async (id: string) => (await byId(page, id).innerText().catch(() => ''));
-    check('Home opens on Ongoing, with Ongoing the middle of Completed | Ongoing | Upcoming', (await byId(page, 'status-ongoing').getAttribute('aria-selected')) === 'true' && (await page.locator('[role="tab"]:visible').allInnerTexts()).join('|') === 'Completed|Ongoing|Upcoming', `${await byId(page, 'status-ongoing').getAttribute('aria-selected')} / ${(await page.locator('[role="tab"]:visible').allInnerTexts()).join('|')}`);
+    check('Home opens on All, with the filters All | Completed | Ongoing | Upcoming', (await byId(page, 'status-all').getAttribute('aria-selected')) === 'true' && (await page.locator('[role="tab"]:visible').allInnerTexts()).join('|') === 'All|Completed|Ongoing|Upcoming', `${await byId(page, 'status-all').getAttribute('aria-selected')} / ${(await page.locator('[role="tab"]:visible').allInnerTexts()).join('|')}`);
     check('a trip happening today is under Ongoing', (await phaseText(page, 'ongoing')).includes('Ongoing Manali'));
     check('a finished trip is under Completed', (await phaseText(page, 'completed')).includes('Old Jaipur'));
     check('the new trip appears under Upcoming', (await phaseText(page, 'upcoming')).includes('Goa Trip 2026'));
@@ -1316,7 +1316,7 @@ async function tripFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
     check('if trips cannot be loaded the person sees a clear message and a retry button', errShown && (await byId(failPage, 'trips-retry').isVisible()));
     backend.failTripsList = false;
     await byId(failPage, 'trips-retry').click();
-    check('"Try again" recovers and shows the trips', await byId(failPage, 'section-ongoing').waitFor({ timeout: 10000 }).then(() => true, () => false));
+    check('"Try again" recovers and shows the trips', await byId(failPage, 'section-all').waitFor({ timeout: 10000 }).then(() => true, () => false));
     await failCtx.close();
 
     check('no unexpected network calls in the trips run', backend.unexpected.length === 0, backend.unexpected.join(', '));
@@ -1571,7 +1571,7 @@ async function detailFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
       }
       check(`${zone} (today is ${today}): starts-today and ends-today are Ongoing, tomorrow Upcoming, yesterday Completed, lengths right`, allGood, results.join(' | '));
       await p.goto(BASE);
-      await byId(p, 'section-ongoing').waitFor({ timeout: 20000 });
+      await byId(p, 'section-all').waitFor({ timeout: 20000 });
       const ongoing = await phaseText(p, 'ongoing');
       const upcoming = await phaseText(p, 'upcoming');
       const completed = await phaseText(p, 'completed');
@@ -4545,8 +4545,8 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       check('phone: every destination is a comfortable touch target (44 px)', boxes.every((x) => !!x && x.width >= 44 && x.height >= 44), JSON.stringify(boxes));
       const createBox = await byId(p, 'nav-create').boundingBox();
       check('phone: Create trip is inside the bar, not a floating button', !!createBox && !!navBox && createBox.y >= navBox.y - 1 && createBox.y + createBox.height <= navBox.y + navBox.height + 1);
-      check('phone: the tabs read Completed | Ongoing | Upcoming and Ongoing is selected', (await p.locator('[role="tab"]:visible').allInnerTexts()).join('|') === 'Completed|Ongoing|Upcoming' && (await byId(p, 'status-ongoing').getAttribute('aria-selected')) === 'true');
-      check('phone: the Ongoing list shows the ongoing trip as an image-led card with its details', (await byId(p, 'section-ongoing').innerText()).includes('Coorg Coffee Trail') && /Placeville/.test(await byId(p, 'section-ongoing').innerText()) && /2 people/.test(await byId(p, 'section-ongoing').innerText()));
+      check('phone: the filters read All | Completed | Ongoing | Upcoming, All is selected, and they sit on one line', (await p.locator('[role="tab"]:visible').allInnerTexts()).join('|') === 'All|Completed|Ongoing|Upcoming' && (await byId(p, 'status-all').getAttribute('aria-selected')) === 'true' && new Set(await p.locator('[role="tab"]:visible').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)))).size === 1);
+      check('phone: the Ongoing list shows the ongoing trip as an image-led card with its details', (await byId(p, 'section-all').innerText()).includes('Coorg Coffee Trail') && /Placeville/.test(await byId(p, 'section-all').innerText()) && /2 people/.test(await byId(p, 'section-all').innerText()));
       await shot(p, 'q-home-phone-light');
       await byId(p, 'status-upcoming').click();
       await byId(p, 'section-upcoming').waitFor({ timeout: 5000 });
@@ -4665,7 +4665,7 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       await byId(p, 'greeting').waitFor({ timeout: 20000 });
       check('desktop: a signed-in visitor lands in the dashboard, not on the public page', pathOf(p) === '/' && !(await byId(p, 'landing').count()));
       check('desktop: side navigation with the five destinations, and no bottom bar', (await byId(p, 'side-nav').isVisible()) && !(await byId(p, 'bottom-nav').count()) && (await p.locator('[data-testid="side-nav"] [role="link"]').count()) === 5);
-      check('desktop: the same Completed | Ongoing | Upcoming tabs', (await p.locator('[role="tab"]:visible').allInnerTexts()).join('|') === 'Completed|Ongoing|Upcoming');
+      check('desktop: the same All | Completed | Ongoing | Upcoming tabs', (await p.locator('[role="tab"]:visible').allInnerTexts()).join('|') === 'All|Completed|Ongoing|Upcoming');
       check('desktop: no horizontal overflow', await overflow(p));
       await shot(p, 'q-dashboard-desktop-light');
       await p.goto(`${BASE}/welcome`);
@@ -5537,7 +5537,7 @@ async function repaymentFlows(browser: Awaited<ReturnType<typeof chromium.launch
       check('the sections stay: member balances, My Suggested Payments, Everyone\'s Payments, and the new history', (await has(p, 'balances-list')) && (await has(p, 'settlement-mine-section')) && (await has(p, 'settlement-all-title')) && (await has(p, 'repayment-history-card')));
       const owesBefore = await text(p, `balance-amount-${a.me}`);
       check('Asha owes ₹3,000 and is told to pay Ravi ₹3,000', owesBefore === '₹3,000' && (await text(p, 'settlement-mine-0')) === 'You pay Ravi Kumar ₹3,000', `${owesBefore} / ${await text(p, 'settlement-mine-0')}`);
-      check('the history is empty and the badge shows nothing', (await text(p, 'repayment-history-card-empty')) === 'No payments have been recorded yet.' && (await text(p, 'payments-none')) === 'Nothing is waiting for you.' && !(await has(p, 'expenses-tab-repayments-badge')));
+      check('the history is empty and the badge shows nothing', (await text(p, 'repayment-history-card-empty')) === 'No payments have been recorded yet.' && (await text(p, 'payments-none')) === "You're all caught up." && !(await has(p, 'expenses-tab-repayments-badge')));
 
       // record FROM the suggestion: the receiver and amount are pre-filled
       await reveal(p, 'settlement-record-0'); await byId(p, 'settlement-record-0').click();
@@ -5678,6 +5678,7 @@ async function repaymentFlows(browser: Awaited<ReturnType<typeof chromium.launch
       await byId(p, 'payments-to-confirm').waitFor({ timeout: 25000 });
       await byId(p, 'payments-to-answer').waitFor({ timeout: 25000 });
       check('the Balances tab carries the same count of 3, with an accessible label', (await text(p, 'expenses-tab-repayments-badge')) === '3' && /Repayments, 3 items need your response/.test((await byId(p, 'expenses-tab-repayments').getAttribute('aria-label')) ?? ''));
+      await byId(p, 'payments-why-toggle').click(); // the reason is one tap away, not a paragraph on every visit
       check('the list holds only the 3 payments addressed to Asha, each with Confirm receipt and Reject repayment, and the reason it needs confirming', (await p.locator('[data-testid^="payment-item-kind-"]').count()) === 3 && (await text(p, 'payments-why-confirm')).includes('confirms it') && (await p.locator('[data-testid^="repayment-confirm-"]').count()) === 3 && (await p.locator('[data-testid^="repayment-reject-"]').count()) === 3);
       await shot(p, 'r5-to-confirm-desktop-light');
       const [first, second, third] = b.repay.repayments.filter((x) => x.to_member_id === r.me && x.status === 'pending').sort((x, y) => (x.created_at < y.created_at ? -1 : 1));
@@ -5717,8 +5718,8 @@ async function repaymentFlows(browser: Awaited<ReturnType<typeof chromium.launch
       // reject it properly now
       await byId(p, `repayment-reject-${third!.id}`).click();
       await byId(p, 'confirm-confirm').click();
-      await waitFor(async () => (await text(p, 'payments-none')) === 'Nothing is waiting for you.');
-      check('with nothing left to answer the badge disappears and the list says so', !(await has(p, 'expenses-tab-repayments-badge')) && (await text(p, 'payments-none')) === 'Nothing is waiting for you.');
+      await waitFor(async () => (await text(p, 'payments-none')) === "You're all caught up.");
+      check('with nothing left to answer the badge disappears and the list says so', !(await has(p, 'expenses-tab-repayments-badge')) && (await text(p, 'payments-none')) === "You're all caught up.");
       check('rejected payments never changed a balance: Asha is owed ₹4,000 from the one confirmed payment only', (await text(p, `balance-amount-${r.me}`)) === '₹4,000');
       await shot(p, 'r5-history-desktop-light');
       // the confirmed payment's own page
@@ -6214,6 +6215,7 @@ async function repaymentFlows(browser: Awaited<ReturnType<typeof chromium.launch
             c.querySelectorAll('*').forEach((d) => {
               const q = d.getBoundingClientRect();
               if (q.width === 0 || q.height === 0) return;
+              if (d.closest('[role="tablist"], [role="radiogroup"]')) return; // the scrolling selector rows are meant to extend; they are checked separately
               if (q.right > r.right + 1 || q.left < r.left - 1) bad.push(`${(d.getAttribute('data-testid') ?? d.tagName)} sticks out of ${id}`);
             });
           });
@@ -6253,8 +6255,23 @@ async function repaymentFlows(browser: Awaited<ReturnType<typeof chromium.launch
         };
         await overflowOn('Balances');
         if (!look.name.startsWith('desktop')) {
-          const tabsOk = await p.evaluate(() => { const t = [...document.querySelectorAll('[role="tab"]')].map((e) => e.getBoundingClientRect()); const vw = window.innerWidth; return t.length === 4 && t.every((r) => r.left >= -1 && r.right <= vw + 1); });
-          check(`${L}: all four tabs are fully visible inside the window`, tabsOk);
+          // one line only; the row may scroll sideways, the page may not; choosing the last tab brings it fully into view
+          const rowInfo = (sel: string) => p.evaluate((q) => {
+            const items = [...document.querySelectorAll(q)] as HTMLElement[];
+            const tops = new Set(items.map((e) => Math.round(e.getBoundingClientRect().top)));
+            const sel2 = items.find((e) => e.getAttribute('aria-selected') === 'true' || e.getAttribute('aria-checked') === 'true');
+            const vw = window.innerWidth;
+            const r = sel2?.getBoundingClientRect();
+            return { n: items.length, oneLine: tops.size === 1, selectedVisible: !!r && r.left >= -1 && r.right <= vw + 1, pageScrolls: document.documentElement.scrollWidth > vw + 1 };
+          }, sel);
+          const t0 = await rowInfo('[role="tab"]');
+          check(`${L}: the four finance tabs are on ONE line and the page does not scroll sideways`, t0.n === 4 && t0.oneLine && !t0.pageScrolls, JSON.stringify(t0));
+          await byId(p, 'expenses-tab-insights').click();
+          await p.waitForTimeout(700);
+          const t1 = await rowInfo('[role="tab"]');
+          check(`${L}: choosing the last tab (Insights) brings it fully into view and keeps one line`, t1.oneLine && t1.selectedVisible && !t1.pageScrolls, JSON.stringify(t1));
+          await byId(p, 'expenses-tab-balances').click();
+          await p.waitForTimeout(700);
         }
         await full('balances');
         await p.locator('[data-testid="expenses-tab-repayments"]').click();
@@ -6265,6 +6282,10 @@ async function repaymentFlows(browser: Awaited<ReturnType<typeof chromium.launch
         for (const f of ['confirmed', 'rejected', 'cancelled']) {
           await pick(p, f);
           await overflowOn(`Repayments, ${f}`);
+          if (!look.name.startsWith('desktop')) {
+            const fr = await p.evaluate(() => { const items = [...document.querySelectorAll('[data-testid^="repayment-filter-"][role="radio"]')] as HTMLElement[]; const r = items.find((e) => e.getAttribute('aria-checked') === 'true')!.getBoundingClientRect(); return { n: items.length, oneLine: new Set(items.map((e) => Math.round(e.getBoundingClientRect().top))).size === 1, visible: r.left >= -1 && r.right <= window.innerWidth + 1 }; });
+            check(`${L}: the four status filters are on one line and the chosen one (${f}) is in view`, fr.n === 4 && fr.oneLine && fr.visible, JSON.stringify(fr));
+          }
           await full(`repayments-${f}`);
         }
         if (!look.name.startsWith('desktop')) {

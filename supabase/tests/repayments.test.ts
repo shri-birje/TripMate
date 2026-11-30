@@ -1256,3 +1256,205 @@ describe('privileges, row-level security and function hygiene', () => {
     ]) expect(await outcome(call())).toBe('permission denied');
   });
 });
+
+// ---------------------------------------------------------------------------------------------------
+// M7 Checkpoint 5: expenses, repayments, balances and membership working together (real Postgres engine, no browser, no live project)
+// ---------------------------------------------------------------------------------------------------
+describe('integration: expenses and repayments interact through the real database', () => {
+  /** One expense where `debtor` owes `payer` the whole amount (an exact split of one person). */
+  const exactJson = (debtor: string, v: number) => JSON.stringify([{ member_id: debtor, value: v }]);
+  const payersJson = (payer: string, v: number) => JSON.stringify([{ member_id: payer, paid_minor: v }]);
+  async function anExpense(s: S, payer: string, debtor: string, amount: number, id = newId()): Promise<string> {
+    await q(asha, 'select * from public.create_expense($1::uuid, $2::uuid, $3, $4::bigint, $5::date, $6, $7, $8, $9::uuid[], $10::jsonb, $11::jsonb)',
+      [s.trip, id, 'Shared cost', amount, '2026-12-28', 'food', null, 'exact', [debtor], payersJson(payer, amount), exactJson(debtor, amount)]);
+    return id;
+  }
+  async function editExp(s: S, id: string, version: number, payer: string, debtor: string, amount: number) {
+    await q(asha, 'select * from public.update_expense($1::uuid, $2::uuid, $3, $4, $5::bigint, $6::date, $7, $8, $9, $10::uuid[], $11::jsonb, $12::jsonb)',
+      [s.trip, id, version, 'Shared cost', amount, '2026-12-28', 'food', null, 'exact', [debtor], payersJson(payer, amount), exactJson(debtor, amount)]);
+  }
+  const delExp = (s: S, id: string, version: number) => q(asha, 'select * from public.delete_expense($1, $2, $3)', [s.trip, id, version]);
+  const restoreExp = (s: S, id: string, version: number) => q(asha, 'select * from public.restore_expense($1, $2, $3)', [s.trip, id, version]);
+  const liveExpenseTotal = async (trip: string) => {
+    await admin();
+    return Number((await db.query<{ t: string }>('select coalesce(sum(amount_minor), 0) as t from public.expenses where trip_id = $1 and deleted_at is null', [trip])).rows[0]!.t);
+  };
+  const sumNets = (rows: { net_minor: number }[]) => rows.reduce((a, r) => a + Number(r.net_minor), 0);
+
+  it('a new expense while a payment is pending raises the capacity, changes no repayment, and expense totals ignore repayments', async () => {
+    const s = await setup();
+    await anExpense(s, s.a, s.r, 1000); // Ravi owes Asha 1,000
+    const id = newId();
+    await rec(ravi, s.trip, id, s.r, s.a, 600); // pending: reserves 600
+    expect(await outcome(rec(ravi, s.trip, newId(), s.r, s.a, 500))).toBe('repayment_exceeds_outstanding'); // only 400 left
+    await anExpense(s, s.a, s.r, 500); // a second expense: Ravi now owes 1,500
+    const b = (await balances(asha, s.trip)).rows;
+    expect(netOf(b, s.r)).toBe(-1500);
+    expect(netOf(b, s.a)).toBe(1500);
+    expect(await repaymentRow(id)).toMatchObject({ status: 'pending', version: 1, amount_minor: 600 }); // untouched
+    expect(await outcome(rec(ravi, s.trip, newId(), s.r, s.a, 900))).toBe('ok'); // 600 + 900 = 1,500: exactly the new debt
+    expect(await outcome(rec(ravi, s.trip, newId(), s.r, s.a, 1))).toBe('repayment_exceeds_outstanding');
+    expect(await liveExpenseTotal(s.trip)).toBe(1500); // expenses only: the two pending payments are not spending
+    expect(sumNets((await balances(asha, s.trip)).rows)).toBe(0);
+  });
+
+  it('deleting the expense a pending payment depends on makes the confirmation fail safely; restoring it lets the same payment be confirmed', async () => {
+    const s = await setup();
+    const e = await anExpense(s, s.a, s.r, 1000);
+    const id = newId();
+    await rec(ravi, s.trip, id, s.r, s.a, 600);
+    await delExp(s, e, 1); // Ravi no longer owes anything
+    const failed = await conf(asha, s.trip, id, 1).catch((x: Error) => x);
+    expect(String((failed as Error).message)).toMatch(/repayment_exceeds_outstanding/);
+    expect(await repaymentRow(id)).toMatchObject({ status: 'pending', version: 1 });
+    expect(netOf((await balances(asha, s.trip)).rows, s.r)).toBe(0); // nothing moved
+    await restoreExp(s, e, 2); // the expense is back
+    expect(await outcome(conf(asha, s.trip, id, 1))).toBe('ok'); // the very same payment now confirms
+    const b = (await balances(asha, s.trip)).rows;
+    expect(netOf(b, s.r)).toBe(-400);
+    expect(netOf(b, s.a)).toBe(400);
+    expect(sumNets(b)).toBe(0);
+  });
+
+  it('design example 4: deleting an expense after a payment was confirmed reverses the direction, keeps the payment, and keeps the books at zero', async () => {
+    const s = await setup();
+    const e = await anExpense(s, s.a, s.r, 1000);
+    const id = await confirmed(s, ravi, asha, s.r, s.a, 1000); // everything settled
+    expect(netOf((await balances(asha, s.trip)).rows, s.r)).toBe(0);
+    await delExp(s, e, 1); // the expense disappears; the payment stays
+    const b = (await balances(asha, s.trip)).rows;
+    expect(netOf(b, s.r)).toBe(1000); // Ravi now overpaid
+    expect(netOf(b, s.a)).toBe(-1000);
+    expect(sumNets(b)).toBe(0);
+    expect((await repaymentRow(id)).status).toBe('confirmed');
+    expect(await outcome(rec(asha, s.trip, newId(), s.a, s.r, 1000))).toBe('ok'); // Asha can now pay Ravi back
+    await restoreExp(s, e, 2);
+    expect(netOf((await balances(asha, s.trip)).rows, s.r)).toBe(0); // restored: settled again
+  });
+
+  it('an edit that raises a debt after a partial payment makes room for exactly the new amount', async () => {
+    const s = await setup();
+    const e = await anExpense(s, s.a, s.r, 1000);
+    await confirmed(s, ravi, asha, s.r, s.a, 600); // Ravi still owes 400
+    await editExp(s, e, 1, s.a, s.r, 1500); // the cost is really 1,500, so Ravi owes 900
+    const b = (await balances(asha, s.trip)).rows;
+    expect(netOf(b, s.r)).toBe(-900);
+    expect(await outcome(rec(ravi, s.trip, newId(), s.r, s.a, 901))).toBe('repayment_exceeds_outstanding');
+    expect(await outcome(rec(ravi, s.trip, newId(), s.r, s.a, 900))).toBe('ok');
+  });
+
+  it('the full lifecycle from a suggestion: record the exact debt; cancelling and rejecting release it; confirming settles everyone', async () => {
+    const s = await setup();
+    await anExpense(s, s.a, s.r, 1000); // the suggestion would be: Ravi pays Asha 1,000
+    const first = newId();
+    await rec(ravi, s.trip, first, s.r, s.a, 1000);
+    expect(await outcome(rec(ravi, s.trip, newId(), s.r, s.a, 1))).toBe('repayment_exceeds_outstanding'); // fully reserved
+    expect(netOf((await balances(asha, s.trip)).rows, s.r)).toBe(-1000); // pending changes nothing official
+    await canc(ravi, s.trip, first, 1);
+    const second = newId();
+    expect(await outcome(rec(ravi, s.trip, second, s.r, s.a, 1000))).toBe('ok'); // released by cancelling
+    await rej(asha, s.trip, second, 1);
+    const third = newId();
+    expect(await outcome(rec(ravi, s.trip, third, s.r, s.a, 1000))).toBe('ok'); // released by rejecting
+    expect(await outcome(conf(asha, s.trip, third, 1))).toBe('ok');
+    const b = (await balances(asha, s.trip)).rows;
+    expect(netOf(b, s.r)).toBe(0);
+    expect(netOf(b, s.a)).toBe(0);
+    expect(Number(b.find((r) => r.member_id === s.r)!.sent_minor)).toBe(1000);
+    expect(Number(b.find((r) => r.member_id === s.a)!.received_minor)).toBe(1000);
+    // only the confirmed one counts: the cancelled and rejected ones are in the record but not in sent
+    expect((await repaymentRow(first)).status).toBe('cancelled');
+    expect((await repaymentRow(second)).status).toBe('rejected');
+  });
+
+  it('an applied correction restores the balance effect exactly and keeps the original record and its history', async () => {
+    const s = await setup();
+    await anExpense(s, s.a, s.r, 1000);
+    const before = (await balances(asha, s.trip)).rows.map((r) => ({ id: r.member_id, net: Number(r.net_minor), sent: Number(r.sent_minor), received: Number(r.received_minor) })).sort((x, y) => (x.id < y.id ? -1 : 1));
+    const id = await confirmed(s, ravi, asha, s.r, s.a, 700);
+    const decided = await repaymentRow(id);
+    const rid = newId();
+    await reqRev(asha, s.trip, rid, id, REASON);
+    await respond(ravi, s.trip, rid, 1, 'acknowledge');
+    const after = (await balances(asha, s.trip)).rows.map((r) => ({ id: r.member_id, net: Number(r.net_minor), sent: Number(r.sent_minor), received: Number(r.received_minor) })).sort((x, y) => (x.id < y.id ? -1 : 1));
+    expect(after).toEqual(before); // exactly as if the payment had never counted
+    const kept = await repaymentRow(id);
+    expect(kept).toMatchObject({ status: 'confirmed', decided_by: decided.decided_by, version: decided.version, amount_minor: 700 }); // the original row never changed
+    expect((await events(id)).map((e) => e.action)).toEqual(['repayment.create', 'repayment.confirm', 'reversal.request', 'reversal.acknowledge', 'reversal.apply']);
+    expect(await outcome(rec(ravi, s.trip, newId(), s.r, s.a, 1000))).toBe('ok'); // the whole debt is payable again
+  });
+
+  it('while a payment is pending nobody can leave; a rejected one hands the decision back to the balance rule; confirming and settling lets them go', async () => {
+    const s = await setup();
+    await anExpense(s, s.a, s.r, 1000);
+    const id = newId();
+    await rec(ravi, s.trip, id, s.r, s.a, 1000);
+    expect(await outcome(q(ravi, 'select * from public.leave_trip($1)', [s.trip]))).toBe('repayment_pending');
+    await rej(asha, s.trip, id, 1);
+    expect(await outcome(q(ravi, 'select * from public.leave_trip($1)', [s.trip]))).toBe('balance_not_settled'); // still owes
+    await confirmed(s, ravi, asha, s.r, s.a, 1000);
+    expect(await outcome(q(ravi, 'select * from public.leave_trip($1)', [s.trip]))).toBe('ok');
+    expect(netOf((await balances(asha, s.trip)).rows, s.r)).toBe(0);
+    expect(await outcome(delExp(s, (await db.query<{ id: string }>('select id from public.expenses where trip_id = $1 limit 1', [s.trip])).rows[0]!.id, 1))).toBe('former_member_balance'); // Rule I-1
+  });
+
+  it('on an archived trip nothing new is recorded, an open payment can still be answered, and restoring the trip lets recording resume', async () => {
+    const s = await setup();
+    await anExpense(s, s.a, s.r, 1000);
+    const id = newId();
+    await rec(ravi, s.trip, id, s.r, s.a, 400);
+    await setArchived(s.trip, true);
+    expect(await outcome(rec(ravi, s.trip, newId(), s.r, s.a, 100))).toBe('trip_archived');
+    expect(await outcome(conf(asha, s.trip, id, 1))).toBe('ok'); // an already-open item can be resolved
+    const b = (await balances(asha, s.trip)).rows; // balances stay readable
+    expect(netOf(b, s.r)).toBe(-600);
+    await setArchived(s.trip, false);
+    expect(await outcome(rec(ravi, s.trip, newId(), s.r, s.a, 100))).toBe('ok');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------
+describe('migration #13: no admin acts on both sides of one repayment (guest corrections)', () => {
+  async function guestToGuest() {
+    const s = await setup('Both guests');
+    await ledger(s, { [s.g]: -500, [s.g2]: 500 });
+    const id = newId();
+    await rec(meera, s.trip, id, s.g, s.g2, 500); // meera records for the guest payer g (R1)
+    await conf(asha, s.trip, id, 1); // asha confirms for the guest receiver g2 (R2)
+    return { s, id };
+  }
+
+  it('an admin who confirmed for the guest receiver cannot then request a correction for the guest PAYER', async () => {
+    const { s, id } = await guestToGuest();
+    expect(await outcome(reqRev(asha, s.trip, newId(), id, REASON, s.g))).toBe('party_cannot_act');
+  });
+
+  it('the same admin may still ask for a correction for the SAME guest she already represented (same side)', async () => {
+    const { s, id } = await guestToGuest();
+    const rid = newId();
+    expect(await outcome(reqRev(asha, s.trip, rid, id, REASON, s.g2))).toBe('ok');
+    expect(await reversalRow(rid)).toMatchObject({ requested_by: s.a, requested_for: s.g2 });
+  });
+
+  it('an admin who confirmed for the guest receiver cannot answer for the guest payer when the request came from the receiver side', async () => {
+    const { s, id } = await guestToGuest();
+    await admin();
+    await db.query(`update public.trip_members set role = 'admin' where id = $1`, [s.n]); // nina becomes a third admin who took no part
+    const rid = newId();
+    expect(await outcome(reqRev(nina, s.trip, rid, id, REASON, s.g2))).toBe('ok'); // nina asks for guest receiver g2; the counterparty is guest g
+    expect(await outcome(respond(asha, s.trip, rid, 1, 'acknowledge'))).toBe('party_cannot_act'); // asha already acted for g2
+    expect(await outcome(respond(meera, s.trip, rid, 1, 'acknowledge'))).toBe('not_allowed'); // meera recorded it
+    expect((await reversalRow(rid)).status).toBe('requested'); // nothing resolved, nothing fabricated
+    expect(await outcome(withdraw(nina, s.trip, rid, 1))).toBe('ok');
+  });
+
+  it('an independent admin who took no part may still answer for the guest counterparty (the working path is unchanged)', async () => {
+    const { s, id } = await guestToGuest();
+    await admin();
+    await db.query(`update public.trip_members set role = 'admin' where id = $1`, [s.n]);
+    await db.query(`update public.trip_members set role = 'admin' where id = $1`, [s.r]);
+    const rid = newId();
+    expect(await outcome(reqRev(nina, s.trip, rid, id, REASON, s.g2))).toBe('ok');
+    expect(await outcome(respond(ravi, s.trip, rid, 1, 'decline', 'proxy'))).toBe('ok'); // ravi took no part
+  });
+});

@@ -96,7 +96,7 @@ export default function WelcomeScreen() {
                 ))}
               </View>
               <AppText tone="secondary" testID="coming-next" style={{ textAlign: 'center', marginTop: spacing.lg, fontWeight: '600' }}>
-                Coming next: recording and confirming repayments inside the app.
+                Record a repayment you made outside the app and the person you paid confirms it. TripMate never moves your money.
               </AppText>
             </>,
           )}

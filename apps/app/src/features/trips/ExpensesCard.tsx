@@ -1,13 +1,16 @@
 import { useRouter } from 'expo-router';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { canAddExpense, expenseTotals, type TripDetails } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { formatMoney } from '../../lib/format';
+import { useTheme } from '../../theme/ThemeProvider';
 import { spacing } from '../../theme/tokens';
 import { useExpenses } from './expenseApi';
+import { CountBadge } from './PaymentsSection';
+import { usePaymentsToConfirm } from './repaymentApi';
 
 interface Props {
   details: TripDetails;
@@ -22,6 +25,8 @@ export function ExpensesCard({ details, userId }: Props) {
   const { trip } = details;
   const router = useRouter();
   const expenses = useExpenses(trip.id);
+  const toConfirm = usePaymentsToConfirm(details);
+  const { colors } = useTheme();
   const add = canAddExpense(details, userId);
   const totals = expenses.data ? expenseTotals(expenses.data) : null;
 
@@ -61,6 +66,22 @@ export function ExpensesCard({ details, userId }: Props) {
             </>
           )}
         </View>
+      )}
+
+      {toConfirm.count > 0 && (
+        <Pressable
+          testID="trip-payments-to-confirm"
+          onPress={() => router.push(`/trips/${trip.id}/expenses?tab=repayments`)}
+          role="link"
+          aria-label={`${toConfirm.count} ${toConfirm.count === 1 ? 'payment' : 'payments'} to confirm. Open repayments`}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 48, padding: spacing.sm + 2, borderRadius: 12, backgroundColor: colors.surface2 }}
+        >
+          <CountBadge count={toConfirm.count} testID="trip-payments-to-confirm-badge" />
+          <AppText style={{ flex: 1, fontWeight: '600' }}>{toConfirm.count === 1 ? 'A payment is waiting for you' : `${toConfirm.count} payments are waiting for you`}</AppText>
+          <AppText variant="small" tone="brand" style={{ fontWeight: '600' }}>
+            Review
+          </AppText>
+        </Pressable>
       )}
 
       {totals && (

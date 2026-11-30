@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { View, type ViewStyle } from 'react-native';
 
-export type IconName = 'home' | 'search' | 'plus' | 'archive' | 'user' | 'gear' | 'back' | 'check' | 'users' | 'split' | 'scale' | 'link' | 'clock' | 'route' | 'sun' | 'moon' | 'bus' | 'bed' | 'utensils' | 'bag' | 'ticket' | 'fuel' | 'dots' | 'tag' | 'chevron' | 'arrowRight' | 'copy';
+export type IconName = 'home' | 'search' | 'plus' | 'archive' | 'user' | 'gear' | 'back' | 'check' | 'users' | 'split' | 'scale' | 'link' | 'clock' | 'route' | 'sun' | 'moon' | 'bus' | 'bed' | 'utensils' | 'bag' | 'ticket' | 'fuel' | 'dots' | 'tag' | 'chevron' | 'arrowRight' | 'copy' | 'close' | 'bell';
 
 /**
  * Small line icons drawn from plain shapes (no icon library and no SVG dependency), so they look the same on
@@ -239,6 +239,23 @@ export function Icon({ name, color, size = 24 }: { name: IconName; color: string
         <>
           <View style={{ ...abs, left: s * 0.12, top: s * 0.12, width: s * 0.5, height: s * 0.56, borderRadius: 3, borderWidth: sw, borderColor: color }} />
           <View style={{ ...abs, left: s * 0.36, top: s * 0.32, width: s * 0.5, height: s * 0.56, borderRadius: 3, borderWidth: sw, borderColor: color }} />
+        </>
+      );
+      break;
+    case 'close':
+      body = (
+        <>
+          <View style={{ ...abs, left: s * 0.18, top: (s - sw) / 2, width: s * 0.64, height: sw, borderRadius: sw, backgroundColor: color, transform: [{ rotate: '45deg' }] }} />
+          <View style={{ ...abs, left: s * 0.18, top: (s - sw) / 2, width: s * 0.64, height: sw, borderRadius: sw, backgroundColor: color, transform: [{ rotate: '-45deg' }] }} />
+        </>
+      );
+      break;
+    case 'bell':
+      body = (
+        <>
+          <View style={{ ...abs, left: s * 0.2, top: s * 0.14, width: s * 0.6, height: s * 0.5, borderTopLeftRadius: s, borderTopRightRadius: s, borderWidth: sw, borderBottomWidth: 0, borderColor: color }} />
+          <View style={{ ...abs, left: s * 0.12, top: s * 0.62, width: s * 0.76, height: sw, borderRadius: sw, backgroundColor: color }} />
+          <View style={{ ...abs, left: s * 0.4, top: s * 0.76, width: s * 0.2, height: s * 0.12, borderBottomLeftRadius: s, borderBottomRightRadius: s, borderWidth: sw, borderTopWidth: 0, borderColor: color }} />
         </>
       );
       break;

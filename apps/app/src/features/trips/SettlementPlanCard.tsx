@@ -1,8 +1,11 @@
+import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import {
   SETTLEMENT_DISCLAIMER,
   classifySettlementFailure,
+  payerOptions,
+  pendingBetween,
   personLabels,
   personName,
   planSettlement,
@@ -15,13 +18,16 @@ import {
 } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
+import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { Icon } from '../../components/Icon';
 import { formatMoney } from '../../lib/format';
 import { useTheme } from '../../theme/ThemeProvider';
 import { radius, spacing } from '../../theme/tokens';
 import { DirectionBadge } from './BalancesView';
+import { WRAPS } from './RepaymentParts';
 import { useUserId } from '../auth/AuthProvider';
+import { useRepayments } from './repaymentApi';
 
 interface Props {
   details: TripDetails;
@@ -72,6 +78,12 @@ export function SettlementPlanCard({ details, lines }: Props) {
         : null,
     [outcome, meId, labels, trip.currency],
   );
+  // Pending payments are information beside the plan, never a deduction from it (ADR-066, section 8).
+  const repayments = useRepayments(trip.id);
+  const payLines = view && meId ? view.lines.filter((l) => l.fromId === meId) : [];
+  const hasPendingBesidePlan = !!view && view.lines.some((l) => pendingBetween(repayments.data ?? [], l.fromId, l.toId) > 0);
+  const canRecord = payerOptions({ details, userId }).length > 0;
+  const router = useRouter();
 
   return (
     <View testID="settlement-card" style={{ gap: spacing.lg }}>
@@ -114,23 +126,45 @@ export function SettlementPlanCard({ details, lines }: Props) {
               )}
               {view.mine.map((text, i) => {
                 const kind = text.startsWith('You pay') ? 'pay' : text.startsWith('You receive') ? 'receive' : 'settled';
+                // my "You pay" rows come first and in the plan's order, so the n-th pay row is my n-th outgoing payment line
+                const payLine = kind === 'pay' ? payLines[view.mine.slice(0, i).filter((t) => t.startsWith('You pay')).length] : undefined;
+                const pendingMinor = payLine && meId ? pendingBetween(repayments.data ?? [], meId, payLine.toId) : 0;
                 return (
-                  <View key={`${text}-${i}`} testID={`settlement-mine-row-${i}`} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2, padding: spacing.sm + 2, borderRadius: radius.md, backgroundColor: colors.surface }}>
-                    {kind === 'settled' ? (
-                      <View aria-hidden style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' }}>
-                        <Icon name="check" color={colors.textSecondaryOnSurface} size={22} />
-                      </View>
-                    ) : (
-                      <DirectionBadge kind={kind} />
+                  <View key={`${text}-${i}`} testID={`settlement-mine-row-${i}`} style={{ gap: spacing.sm, padding: spacing.sm + 2, borderRadius: radius.md, backgroundColor: colors.surface, alignSelf: 'stretch', maxWidth: '100%' }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2 }}>
+                      {kind === 'settled' ? (
+                        <View aria-hidden style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' }}>
+                          <Icon name="check" color={colors.textSecondaryOnSurface} size={22} />
+                        </View>
+                      ) : (
+                        <DirectionBadge kind={kind} />
+                      )}
+                      <AppText
+                        variant="heading"
+                        tone={kind === 'pay' ? 'warn' : kind === 'receive' ? 'ok' : 'secondary'}
+                        style={[{ fontSize: 17, lineHeight: 23, flex: 1 }, WRAPS]}
+                        testID={`settlement-mine-${i}`}
+                      >
+                        {text}
+                      </AppText>
+                    </View>
+                    {kind === 'pay' && payLine && (
+                      <>
+                        {pendingMinor > 0 && (
+                          <AppText variant="small" tone="warn" style={WRAPS} testID={`settlement-mine-pending-${i}`}>
+                            {`Awaiting confirmation: ${formatMoney(pendingMinor, trip.currency)} (with ${personName(labels, payLine.toId)})`}
+                          </AppText>
+                        )}
+                        {canRecord && (
+                          <Button
+                            testID={`settlement-record-${i}`}
+                            label="Record payment"
+                            variant="secondary"
+                            onPress={() => router.push(`/trips/${trip.id}/repayments/new?to=${payLine.toId}&amount=${payLine.amountMinor}`)}
+                          />
+                        )}
+                      </>
                     )}
-                    <AppText
-                      variant="heading"
-                      tone={kind === 'pay' ? 'warn' : kind === 'receive' ? 'ok' : 'secondary'}
-                      style={{ fontSize: 17, lineHeight: 23, flex: 1 }}
-                      testID={`settlement-mine-${i}`}
-                    >
-                      {text}
-                    </AppText>
                   </View>
                 );
               })}
@@ -157,29 +191,47 @@ export function SettlementPlanCard({ details, lines }: Props) {
                   <View
                     key={l.key}
                     testID={`settlement-line-${i}`}
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2, padding: spacing.sm + 2, borderRadius: radius.md, backgroundColor: colors.surface2, borderLeftWidth: l.involvesMe ? 4 : 0, borderLeftColor: colors.primaryText }}
+                    style={{ gap: spacing.xs, alignSelf: 'stretch', maxWidth: '100%', padding: spacing.sm + 2, borderRadius: radius.md, backgroundColor: colors.surface2, borderLeftWidth: l.involvesMe ? 4 : 0, borderLeftColor: colors.primaryText }}
                   >
-                    <DirectionBadge kind="transfer" />
-                    <View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.xs }}>
-                      <AppText testID={`settlement-line-from-${i}`} style={{ fontWeight: '700' }}>
-                        {personName(labels, l.fromId)}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2 }}>
+                      <DirectionBadge kind="transfer" />
+                      <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.xs }}>
+                        <AppText testID={`settlement-line-from-${i}`} style={[{ fontWeight: '700' }, WRAPS]}>
+                          {personName(labels, l.fromId)}
+                        </AppText>
+                        <AppText tone="secondary" testID={`settlement-line-verb-${i}`}>
+                          pays
+                        </AppText>
+                        <AppText testID={`settlement-line-to-${i}`} style={[{ fontWeight: '700' }, WRAPS]}>
+                          {personName(labels, l.toId)}
+                        </AppText>
+                      </View>
+                    </View>
+                    {/* the amount has its own line: it can never be pushed outside the card by the names or the pending note */}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spacing.sm, paddingLeft: 36 + spacing.sm + 2 }}>
+                      <AppText variant="small" tone="secondary">
+                        Suggested payment
                       </AppText>
-                      <AppText tone="secondary" testID={`settlement-line-verb-${i}`}>
-                        pays
-                      </AppText>
-                      <AppText testID={`settlement-line-to-${i}`} style={{ fontWeight: '700' }}>
-                        {personName(labels, l.toId)}
+                      <AppText testID={`settlement-line-amount-${i}`} variant="heading" style={[{ fontSize: 18, lineHeight: 24 }, WRAPS]}>
+                        {formatMoney(l.amountMinor, trip.currency)}
                       </AppText>
                     </View>
-                    <AppText testID={`settlement-line-amount-${i}`} variant="heading" style={{ fontSize: 18, lineHeight: 24 }}>
-                      {formatMoney(l.amountMinor, trip.currency)}
-                    </AppText>
+                    {pendingBetween(repayments.data ?? [], l.fromId, l.toId) > 0 && (
+                      <AppText variant="small" tone="warn" style={[{ paddingLeft: 36 + spacing.sm + 2 }, WRAPS]} testID={`settlement-line-pending-${i}`}>
+                        {`Awaiting confirmation: ${formatMoney(pendingBetween(repayments.data ?? [], l.fromId, l.toId), trip.currency)}`}
+                      </AppText>
+                    )}
                   </View>
                 ))}
               </View>
             )}
           </Card>
 
+          {hasPendingBesidePlan && (
+            <AppText variant="small" tone="secondary" testID="settlement-pending-explainer">
+              Awaiting confirmation means a repayment was recorded but not confirmed yet. It doesn&apos;t reduce anyone&apos;s official balance or these suggestions, and it may not match one suggestion exactly.
+            </AppText>
+          )}
           {view.inexactNote && (
             <AppText variant="small" tone="secondary" testID="settlement-inexact">
               {view.inexactNote}

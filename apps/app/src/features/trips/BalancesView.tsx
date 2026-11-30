@@ -8,6 +8,7 @@ import { formatMoney } from '../../lib/format';
 import { useTheme } from '../../theme/ThemeProvider';
 import { radius, spacing } from '../../theme/tokens';
 import { useUserId } from '../auth/AuthProvider';
+import { WRAPS } from './RepaymentParts';
 
 /** Whether any money has moved at all (someone paid or owes), so "settled" reads right for an empty trip. */
 const expenseLinesExist = (lines: readonly { paidMinor: number; shareMinor: number }[]) => lines.some((l) => l.paidMinor > 0 || l.shareMinor > 0);
@@ -67,33 +68,35 @@ export function MemberBalances({ details, lines }: { details: TripDetails; lines
             <View
               key={l.memberId}
               testID={`balance-${l.memberId}`}
-              style={{ gap: spacing.sm, padding: spacing.sm + 2, borderRadius: radius.md, backgroundColor: colors.surface2, borderLeftWidth: 4, borderLeftColor: amountColor }}
+              style={{ gap: spacing.sm, alignSelf: 'stretch', maxWidth: '100%', padding: spacing.sm + 2, borderRadius: radius.md, backgroundColor: colors.surface2, borderLeftWidth: 4, borderLeftColor: amountColor }}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.sm + 2, rowGap: spacing.xs }}>
+                <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 170, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2 }}>
                 <Avatar name={labels.get(l.memberId)?.name ?? null} size={40} />
-                <View style={{ flex: 1, gap: 4 }}>
-                  <AppText testID={`balance-name-${l.memberId}`} style={{ fontWeight: '700' }}>
+                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                  <AppText testID={`balance-name-${l.memberId}`} style={[{ fontWeight: '700' }, WRAPS]}>
                     {name}
                   </AppText>
                   {(meIds.has(l.memberId) || guestIds.has(l.memberId)) && (
-                    <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
                       {meIds.has(l.memberId) && <Pill label="You" tone="neutral" />}
                       {guestIds.has(l.memberId) && <Pill label="Guest" tone="neutral" />}
                     </View>
                   )}
                 </View>
-                <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                </View>
+                <View style={{ alignItems: 'flex-end', gap: 2, flexShrink: 1, marginLeft: 'auto' }}>
                   <AppText testID={`balance-status-${l.memberId}`} variant="small" style={{ color: amountColor, fontWeight: '700' }}>
                     {status}
                   </AppText>
                   {amount !== null && (
-                    <AppText testID={`balance-amount-${l.memberId}`} variant="heading" style={{ color: amountColor, fontSize: 18, lineHeight: 24 }}>
+                    <AppText testID={`balance-amount-${l.memberId}`} variant="heading" style={[{ color: amountColor, fontSize: 18, lineHeight: 24 }, WRAPS]}>
                       {amount}
                     </AppText>
                   )}
                 </View>
               </View>
-              <View style={{ flexDirection: 'row', gap: spacing.md }} testID={`balance-detail-${l.memberId}`}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.md }} testID={`balance-detail-${l.memberId}`}>
                 <AppText variant="small" tone="secondary" testID={`balance-paid-${l.memberId}`}>
                   {`Paid ${formatMoney(l.paidMinor, trip.currency)}`}
                 </AppText>

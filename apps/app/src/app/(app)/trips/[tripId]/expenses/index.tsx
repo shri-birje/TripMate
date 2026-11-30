@@ -9,8 +9,11 @@ import {
   groupExpensesByDay,
   formatDateRange,
   paidByLabel,
+  parseRepaymentFilter,
+  payerOptions,
   personLabels,
   personName,
+  type RepaymentState,
   type ExpenseCategory,
   type StoredExpense,
   type TripDetails,
@@ -26,19 +29,23 @@ import { useExpenseCategories, useExpenses, useTripBalances } from '../../../../
 import { MemberBalances } from '../../../../../features/trips/BalancesView';
 import { ExpenseDayCard, ExpenseRow } from '../../../../../features/trips/ExpenseDayCard';
 import { InsightsTab } from '../../../../../features/trips/InsightsTab';
+import { CountBadge } from '../../../../../features/trips/PaymentsSection';
+import { RepaymentsTab } from '../../../../../features/trips/RepaymentsTab';
+import { usePaymentsToConfirm } from '../../../../../features/trips/repaymentApi';
 import { SettlementPlanCard } from '../../../../../features/trips/SettlementPlanCard';
 import { TripScope } from '../../../../../features/trips/TripScope';
 import { formatMoney } from '../../../../../lib/format';
 import { useTheme } from '../../../../../theme/ThemeProvider';
 import { spacing } from '../../../../../theme/tokens';
 
-type Tab = 'list' | 'balances' | 'insights';
+type Tab = 'list' | 'balances' | 'repayments' | 'insights';
 
 const NOTICES: Record<string, string> = {
   added: 'Expense added.',
   saved: 'Expense saved.',
   deleted: 'Expense deleted. You can restore it from the Deleted section.',
   restored: 'Expense restored.',
+  recorded: 'Repayment recorded. It is pending until the person who was paid confirms it.',
 };
 
 /**
@@ -48,24 +55,28 @@ const NOTICES: Record<string, string> = {
  * decided by the database (only active members of the trip can read anything).
  */
 export default function ExpensesScreen() {
-  const params = useLocalSearchParams<{ tripId?: string | string[]; notice?: string | string[] }>();
+  const params = useLocalSearchParams<{ tripId?: string | string[]; notice?: string | string[]; tab?: string | string[]; status?: string | string[] }>();
   const tripId = (Array.isArray(params.tripId) ? params.tripId[0] : params.tripId) ?? '';
   const notice = (Array.isArray(params.notice) ? params.notice[0] : params.notice) ?? '';
+  const tab = (Array.isArray(params.tab) ? params.tab[0] : params.tab) ?? '';
+  const initialTab: Tab = tab === 'balances' ? 'balances' : tab === 'repayments' ? 'repayments' : tab === 'insights' ? 'insights' : 'list';
+  const initialFilter = parseRepaymentFilter(Array.isArray(params.status) ? params.status[0] : params.status);
   return (
     <TripScope tripId={tripId} backHref={`/trips/${tripId}`} backLabel="← Back to trip" title="Expenses">
-      {(details, reload) => <ExpensesBody details={details} reload={reload} notice={NOTICES[notice] ?? null} />}
+      {(details, reload) => <ExpensesBody key={details.trip.id} details={details} reload={reload} notice={NOTICES[notice] ?? null} initialTab={initialTab} initialFilter={initialFilter} />}
     </TripScope>
   );
 }
 
-function ExpensesBody({ details, reload, notice }: { details: TripDetails; reload: () => void; notice: string | null }) {
+function ExpensesBody({ details, reload, notice, initialTab, initialFilter }: { details: TripDetails; reload: () => void; notice: string | null; initialTab: Tab; initialFilter: RepaymentState }) {
   const { trip } = details;
   const router = useRouter();
   const userId = useUserId();
-  const [tab, setTab] = useState<Tab>('list');
+  const [tab, setTab] = useState<Tab>(initialTab);
   const add = canAddExpense(details, userId);
   const expenses = useExpenses(trip.id);
   const categories = useExpenseCategories();
+  const toConfirm = usePaymentsToConfirm(details); // the count beside "Repayments": only items the person can answer
 
   return (
     <>
@@ -80,6 +91,12 @@ function ExpensesBody({ details, reload, notice }: { details: TripDetails; reloa
         options={[
           { value: 'list', label: 'Expenses' },
           { value: 'balances', label: 'Balances' },
+          {
+            value: 'repayments',
+            label: 'Repayments',
+            badge: toConfirm.count,
+            ...(toConfirm.count > 0 ? { accessibilityLabel: `Repayments, ${toConfirm.count} ${toConfirm.count === 1 ? 'item needs' : 'items need'} your response` } : {}),
+          },
           { value: 'insights', label: 'Insights' },
         ]}
         value={tab}
@@ -111,7 +128,9 @@ function ExpensesBody({ details, reload, notice }: { details: TripDetails; reloa
           {expenses.data && <ExpenseList key={trip.id} details={details} expenses={expenses.data} categories={categories.data ?? []} />}
         </>
       ) : tab === 'balances' ? (
-        <BalancesTab details={details} reload={reload} />
+        <BalancesTab details={details} reload={reload} onOpenRepayments={() => setTab('repayments')} actionCount={toConfirm.count} />
+      ) : tab === 'repayments' ? (
+        <RepaymentsTab details={details} initialFilter={initialFilter} />
       ) : (
         <InsightsTab details={details} />
       )}
@@ -201,7 +220,46 @@ function ExpenseList({ details, expenses, categories }: { details: TripDetails; 
   );
 }
 
-function BalancesTab({ details, reload }: { details: TripDetails; reload: () => void }) {
+/**
+ * Balances: what the trip's money looks like. The official balances (expenses plus CONFIRMED repayments, from the database) and the
+ * suggested payments. Managing repayments (recording, confirming, history, corrections) lives in the Repayments tab; this tab only keeps a
+ * compact shortcut to it. Pending repayments are shown apart as information and never change a balance.
+ */
+function BalancesTab({ details, reload, onOpenRepayments, actionCount }: { details: TripDetails; reload: () => void; onOpenRepayments: () => void; actionCount: number }) {
+  const router = useRouter();
+  const userId = useUserId();
+  const canRecord = payerOptions({ details, userId }).length > 0;
+  return (
+    <>
+      <BalancesBody details={details} reload={reload} />
+      <Card testID="balances-repayments-shortcut">
+        <View style={{ gap: 2 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+            <AppText variant="heading" style={{ flex: 1, minWidth: 0 }}>
+              Repayments
+            </AppText>
+            <CountBadge count={actionCount} testID="balances-shortcut-badge" />
+          </View>
+          <AppText variant="small" tone="secondary">
+            {actionCount > 0 ? `${actionCount} ${actionCount === 1 ? 'item needs' : 'items need'} your response.` : 'Record payments made outside TripMate and see their history.'}
+          </AppText>
+        </View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+          {canRecord && (
+            <View style={{ flexGrow: 1, flexBasis: 150, maxWidth: '100%', minWidth: 0 }}>
+              <Button testID="balances-record" label="Record repayment" onPress={() => router.push(`/trips/${details.trip.id}/repayments/new`)} />
+            </View>
+          )}
+          <View style={{ flexGrow: 1, flexBasis: 150, maxWidth: '100%', minWidth: 0 }}>
+            <Button testID="balances-view-repayments" label="View repayments" variant="secondary" onPress={onOpenRepayments} />
+          </View>
+        </View>
+      </Card>
+    </>
+  );
+}
+
+function BalancesBody({ details, reload }: { details: TripDetails; reload: () => void }) {
   const { trip } = details;
   const balances = useTripBalances(trip.id);
   void reload;
@@ -229,7 +287,7 @@ function BalancesTab({ details, reload }: { details: TripDetails; reload: () => 
       <MemberBalances details={details} lines={lines} />
       <SettlementPlanCard details={details} lines={lines} />
       <AppText variant="small" tone="secondary" testID="balances-later">
-        Recording repayments is not part of the app yet. These figures only show where everyone stands.
+        These figures count the trip&apos;s expenses and confirmed payments only. Payments still waiting for confirmation, rejected and cancelled ones, and suggestions never change them.
       </AppText>
     </>
   );

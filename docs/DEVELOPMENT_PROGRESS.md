@@ -1526,3 +1526,38 @@ Triggered by real Android findings (amounts, dates and status labels overflowing
 - **Tests this round:** core 801, app 470, type-checks clean, repayments database file 77/77, security audit 25/25. Browser re-run of the website scenario recorded below.
 - **Docs added:** `M7_CLOSEOUT.md` (evidence table and one consolidated verification pass), `ROADMAP_AND_M8_PROPOSAL.md` (revised roadmap M8 to M13, readiness assessment, consolidated M8 architecture, navigation, dependencies and free tier, test plan, decisions D1 to D10).
 - **Still OPEN for M7:** apply migration #13 live; live pagination; five races; native verification; final close-out. M8 production work has NOT started.
+
+## M7 live verification results so far (user-run, Supabase) and script corrections
+- **Live pagination: 25/25 PASS** (all six datasets genuinely multi-page; counts, order, no duplicates, zero-sum).
+- **Race 1: 5/5 PASS.**
+- **Race 2: FAILED 2 checks, root cause found, NOT yet repeated live.** Both windows were the same account (Test A, the receiver). `confirm_repayment` deliberately answers a repeat of the same person's confirmation with success and `changed = false` and writes nothing (ADR-066 idempotency). The script wrongly counted any non-error as a second confirmation. The financial effect and database were correct; the test expectation was wrong. Corrected: exactly one call must have `changed = true`, the other a safe repeat or a state/version refusal, and the script now also checks the stored payment (version 2, confirmed, decided by Test A) and that history has exactly one create and one confirm event. Not a production defect and no migration is needed.
+- **Membership-column bug (earlier):** the script read a column `id`; `list_trip_members` returns `member_id`. Fixed with a tested parser and clearer messages.
+- **UTC date issue (Race 1 setup):** fixture dates came from the UTC clock, which can fall outside the trip. The script now reads the validated trip's start date and uses it for the fixture expense; Race 4 reuses the expense's own date. The database date rule is unchanged.
+- **Races 3 to 5 reviewed:** 3 (confirm vs cancel, different people), 4 (edit vs confirm, different calls) and 5 (acknowledge vs decline; the database repeat branch is decision-aware) cannot hit the same-person repeat, so they are unaffected; 4 benefited from the date fix. Race 2 is marked passed only after it is repeated live.
+- **Focused tests:** 8 script-helper tests pass; script type-checks clean. Full regression not run.
+
+## M7 live verification: user-reported results, final UI refinements and regression (M7 close-out; M7 NOT yet closed)
+
+**Live verification (Supabase), performed by the owner:**
+- **Pagination: 25/25 PASS, read-only.** expenses 3 rows / 2 requests; payers 3 / 2; splits 9 / 5; repayments 3 / 2; reversals 5 / 3; events 16 / 8. Exact counts matched, no duplicates, order matched the unpaged read, balances summed to zero.
+- **Races (user-reported):** Race 1 5/5, **Race 2 PASS after the corrected assertions** (exact terminal output not available to the assistant), Race 3 4/4, Race 4 5/5, Race 5 4/4. Race 4 observed only the **confirmation-first** order (A +200, B +400, C -600, sum zero, one confirmation event, edit accepted); the edit-first order was NOT observed live (it is covered by the script's logic and by database tests, not by this live run). Race 5 observed the acknowledged outcome only.
+- **History kept:** Race 2's first run failed because the script counted the second same-person confirmation (an intentional safe repeat, `changed = false`) as a second success. Earlier script defects, all fixed and tested: `member_id` column mapping, clearer membership diagnostics, fixture dates taken from the test trip (a UTC date had fallen outside it), Race 4 reuses the expense's own date.
+- **Android (real phone, user-reported):** the card overflows are fixed and repayments work. The navigation presentation findings (wrapped tabs, 2x2 filters) were addressed below and **need one focused visual re-check on the phone.** **iOS: NOT RUN (unavailable or deferred); required before any iOS release.**
+- **Migration #13: approved; live application and the permission query are NOT yet confirmed.** Evidence needed (below). Not re-applied by the assistant.
+
+**Final UI refinements (local):**
+- One shared `HorizontalSelector` now powers both controls (`UnderlineTabs`, `SlidingSegments`): a single row that never wraps, scrolls sideways when needed, scrolls the chosen option into view, with the sliding indicator placed from measured layout, reduced motion respected, no new dependency. Finance tabs and the repayment status filters are single-line on phones; desktop is unchanged when everything fits.
+- Home filters are **All | Completed | Ongoing | Upcoming**, All first; `tripsForHomeFilter` in core (fixed order, archived never included; restoring puts a trip back).
+- Repayments screen compacted: a compact Record repayment action with one sentence, "You're all caught up" when nothing needs a response, the "why confirm" text one tap away, no repeated filter explanations; every warning and restriction that matters to an action remains.
+
+**Regression (final consolidated, M7 baseline):**
+| Layer | Result |
+|---|---|
+| Core unit tests | 803 pass |
+| App unit tests | 470 pass |
+| API tests | 17 pass |
+| Script helper tests | 8 pass |
+| Type-checks | clean |
+| Local database tests (real Postgres engine, includes security audit and migration #13 tests) | 552/552 pass with `--maxWorkers=3` (a first run with default parallelism crashed its workers on memory, not on a test: this is why the worker limit exists) |
+| Browser simulation, complete suite | 1,476 pass, 1 stale expectation (the desktop Home tab list) fixed; the scenario containing it re-run: 55/55. Effectively 1,477/1,477. This is a fake-backend browser simulation, NOT live and NOT native |
+| Security review | secret scan clean; `.env` ignored; `npm audit --omit=dev`: 3 moderate advisories, all one chain (minimatch denial-of-service via expo build tooling); the only fix is a breaking Expo downgrade, so accepted and tracked for the production-readiness pass |

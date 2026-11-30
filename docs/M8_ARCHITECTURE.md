@@ -48,12 +48,12 @@ ADR-066 R1 to R4b, the Participant rule, the override rules, migration #12 and #
 ### 2.7 Tests required
 Database: eligibility matrix (solo owner with guests allowed; second account holder refused; former second account holder refused; archived refused; guest-to-guest allowed; not-admin refused); capacity and reservations; invariants and zero-sum; basis immutability; claim does not change the basis; marker set by every join/claim path and never cleared; reversal by the owner only for attested records and only before collaboration; normal reversal flow after. Browser (fake backend): labels, the Balances line, the owner action present only in the owner-managed context, absent when collaborative. Live: a short opt-in script for the join-versus-attest race.
 
-## 3. Pre-trip and post-trip expenses (revises one ADR-043 mechanism; new ADR-071)
+## 3. Pre-trip and post-trip expenses (revises one ADR-043 mechanism; new ADR-072)
 
 ### 3.1 Current behaviour and the constraint
 Expenses must have `spent_on` inside the trip's dates (checked in create, update and restore), and ADR-043(a) makes `update_trip` refuse a date change that would leave an expense outside. Advance bookings (hotels, tickets) and legitimate post-trip charges are therefore impossible today.
 
-### 3.2 Proposed rule (new ADR-071; the intent of ADR-043(a), consistency, is kept)
+### 3.2 Proposed rule (new ADR-072; the intent of ADR-043(a), consistency, is kept)
 - An expense date may fall in a **bounded window around the trip: up to 365 days before the start and up to 180 days after the end.** The bounds stop typos and garbage dates while covering real advance and settlement charges.
 - `update_trip` no longer refuses a date change merely because an expense becomes "before" or "after"; it refuses only if an expense would fall **outside the allowed window** of the new dates, with the same clear message and tests. Sections simply reclassify.
 - Create, update and restore use the same window. Existing expenses stay valid (every existing date is inside the trip dates, which is inside the window). No data migration.
@@ -76,7 +76,7 @@ Expenses must have `spent_on` inside the trip's dates (checked in create, update
 | # | Content | Why it needs approval |
 |---|---|---|
 | #13 | guest proxy side conflict (written, tested, **already approved for application**) | M7 close-out |
-| #14 | expense date window (ADR-071) | financial date rule |
+| #14 | expense date window (ADR-072) | financial date rule |
 | #15 | personal expenses, personal and category budgets (visibility, RLS, balance and read filters) | privacy |
 | #16 | owner attestation (`confirmation_basis`, `collaborative_since` and its trigger and backfill, the two functions, guards, events) | financial integrity |
 | #17 | avatars bucket and policies, `avatar_path` check | storage security |
@@ -84,7 +84,7 @@ Expenses must have `spent_on` inside the trip's dates (checked in create, update
 ## 6. Remaining consequential decisions (answer together)
 | # | Decision | Recommendation |
 |---|---|---|
-| D11 | Expense date window: 365 days before the start and 180 days after the end, with `update_trip` refusing only dates that push an expense outside that window (new ADR-071) | Approve |
+| D11 | Expense date window: 365 days before the start and 180 days after the end, with `update_trip` refusing only dates that push an expense outside that window (new ADR-072) | Approve |
 | D12 | An attested repayment counts in official balances immediately | Approve (the owner is the only authority on such a trip) |
 | D13 | Guest-to-guest repayments may be attested by the owner | Approve (no independent party exists) |
 | D14 | Owner can undo an attested repayment alone only until the trip becomes collaborative; afterwards the normal reversal flow | Approve |

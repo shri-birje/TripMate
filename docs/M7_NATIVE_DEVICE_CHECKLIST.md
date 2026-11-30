@@ -61,3 +61,7 @@ Record for rows 16 to 21: whether any frame showed the bar above the keyboard, a
 - Notes: ____________
 
 Native flicker is **not** claimed as fixed until rows 16 to 21 are PASS on real hardware.
+
+## Results recorded so far
+- **Android (real phone, user-reported):** the repayment card overflows are fixed and repayments work. **Still to re-check:** the finance tabs are one swipeable line with the selected tab kept in view; the repayment filters (Pending, Confirmed, Rejected, Cancelled) are one swipeable line with the chosen one in view and no clipping; the Home filters All, Completed, Ongoing, Upcoming (All first) on one line; the compact Repayments screen at your usual and a large font size; Light and Dark.
+- **iOS: NOT RUN (unavailable or deferred).** Never to be recorded as passed without a real iOS device; required before an iOS release.

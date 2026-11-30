@@ -87,3 +87,6 @@ Which window does what: race 1 uses two windows of Test B. Race 2 uses two windo
 
 ## If something fails
 Send me the PASS/FAIL list (the lines only, no passwords) and the trip id. I will record the result and fix only a genuine defect.
+
+## Membership messages from the script
+The script now says exactly what is wrong: "query failed: ..." (the call itself failed), "is signed in but is not listed on this trip", "membership status is ..., not active", or "is an active member but not an admin". If you see "not listed", check the trip id and that this login is the one added to that trip. (An earlier version misread the database answer and wrongly said an active member was not active; that is fixed and tested in `scripts/live-m7-members.test.ts`.)

@@ -84,3 +84,19 @@ Record the results in `DEVELOPMENT_PROGRESS.md`; run the relevant final regressi
 
 ## 5. Closing M7
 M7 is marked Complete only when: migration #13 is applied and verified; pagination passes with every table multi-page; races 1 to 5 pass; the Android pass is recorded; the iOS status is recorded accurately; documentation is final; the regression and security review are clean. Until then M7 stays open and M8 is not started.
+
+## Live results recorded so far
+Pagination 25/25 PASS. Race 1 5/5 PASS. **Race 2: FAILED, cause was a wrong test expectation (see `DEVELOPMENT_PROGRESS.md`); the corrected script must be repeated live on a fresh empty trip before Race 2 counts as passed.** Races 3 to 5: NOT RUN.
+
+## Final status (after the live pass and the last UI refinements)
+| Item | Status |
+|---|---|
+| Live pagination | **PASS 25/25** (user-run) |
+| Live races 1 to 5 | **PASS** (user-reported; Race 4 observed confirmation-first only; Race 5 acknowledged only; Race 2 passed after corrected assertions) |
+| Android real device | repayments work and overflows fixed (user-reported); **one visual re-check of the new single-line navigation and filters is still needed** |
+| iOS | **NOT RUN (unavailable or deferred)**; mandatory before an iOS release |
+| Migration #13 live application and permission query | **NOT YET CONFIRMED.** Send me the result of the two SQL queries in step 1 (expected: one row; then false, false) |
+| Final regression | done, see DEVELOPMENT_PROGRESS.md |
+| Git | logical commits prepared; push awaits your approval |
+
+M7 closes when the migration #13 evidence and the Android visual re-check are in, and you accept iOS as NOT RUN for now.

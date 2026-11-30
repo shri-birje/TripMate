@@ -7,6 +7,7 @@ import {
   parseDateInput,
   tripFromRow,
   tripPhase,
+  tripsForHomeFilter,
   type Trip,
   type TripListRow,
 } from './trip';
@@ -244,6 +245,23 @@ describe('groupTripsByPhase', () => {
   it('puts every non-archived trip in exactly one group', () => {
     const g = groupTripsByPhase(trips, today);
     expect(g.ongoing.length + g.upcoming.length + g.completed.length).toBe(6);
+  });
+
+  it('"All" lists every non-archived trip in a fixed order and never an archived one', () => {
+    const g = groupTripsByPhase(trips, today);
+    const all = tripsForHomeFilter(g, 'all').map((t) => t.id);
+    expect(all).toEqual(['now-short', 'now-long', 'soon', 'later', 'past-recent', 'past-old']);
+    expect(all).not.toContain('hidden');
+    expect(tripsForHomeFilter(groupTripsByPhase([...trips].reverse(), today), 'all').map((t) => t.id)).toEqual(all); // arrival order does not matter
+  });
+
+  it('each other filter shows only its own group, and restoring an archived trip puts it back in the right one', () => {
+    const g = groupTripsByPhase(trips, today);
+    expect(tripsForHomeFilter(g, 'upcoming').map((t) => t.id)).toEqual(['soon', 'later']);
+    expect(tripsForHomeFilter(g, 'completed').map((t) => t.id)).toEqual(['past-recent', 'past-old']);
+    const restored = trips.map((t) => (t.id === 'hidden' ? { ...t, status: 'active' as const } : t));
+    expect(tripsForHomeFilter(groupTripsByPhase(restored, today), 'ongoing').map((t) => t.id)).toContain('hidden');
+    expect(tripsForHomeFilter(groupTripsByPhase(restored, today), 'all')).toHaveLength(7);
   });
 
   it('handles an empty list', () => {

@@ -233,6 +233,17 @@ export interface TripsByPhase {
   completed: Trip[];
 }
 
+export type HomeFilter = 'all' | 'completed' | 'ongoing' | 'upcoming';
+
+/**
+ * The trips a Home filter shows. "All" is every non-archived trip (the groups already leave archived ones out), in a fixed order: Ongoing
+ * first (finishing soonest), then Upcoming (starting soonest), then Completed (most recent first), so the order never depends on how the
+ * list happened to arrive. "All" is a display choice only: there is no such trip status.
+ */
+export function tripsForHomeFilter(groups: TripsByPhase, filter: HomeFilter): Trip[] {
+  return filter === 'all' ? [...groups.ongoing, ...groups.upcoming, ...groups.completed] : groups[filter];
+}
+
 /** Sorts trips into Ongoing / Upcoming / Completed for the Home screen. Archived trips are left out. */
 export function groupTripsByPhase(trips: readonly Trip[], todayIso: string): TripsByPhase {
   const groups: TripsByPhase = { ongoing: [], upcoming: [], completed: [] };

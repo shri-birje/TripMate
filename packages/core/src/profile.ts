@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SUPPORTED_CURRENCIES } from './currency';
 
 /**
  * Rules for accounts and profiles. Used by the app's forms now and by the API
@@ -9,8 +10,6 @@ export const THEME_PREFERENCES = ['light', 'dark', 'system'] as const;
 export type ThemePreference = (typeof THEME_PREFERENCES)[number];
 export const DEFAULT_THEME_PREFERENCE: ThemePreference = 'light'; // product rule: Light is the default
 
-export const SUPPORTED_CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD'] as const;
-export type CurrencyCode = (typeof SUPPORTED_CURRENCIES)[number];
 
 export const DISPLAY_NAME_MAX = 60;
 export const PASSWORD_MIN = 8;

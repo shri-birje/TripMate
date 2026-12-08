@@ -1,4 +1,4 @@
-import { SUPPORTED_CURRENCIES } from './profile';
+import { SUPPORTED_CURRENCIES } from './currency';
 import { TripCreateSchema, type Trip, type TripCreateInput } from './trip';
 import type { TripDetails } from './tripDetails';
 import { validate, type ValidationResult } from './validation';
@@ -47,6 +47,8 @@ export function updateTripRpcArgs(tripId: string, expectedVersion: number, edit:
     p_end_date: edit.endDate,
     p_description: edit.description,
     p_budget_minor: edit.budgetMinor,
+    // coverKey undefined = leave unchanged (p_cover_set false); null = back to automatic; a key = set it.
+    ...(edit.coverKey !== undefined ? { p_cover_key: edit.coverKey, p_cover_set: true } : {}),
   };
 }
 

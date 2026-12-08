@@ -45,6 +45,7 @@ const VERBS: Record<RepaymentEventAction, string> = {
   'repayment.confirm': 'confirmed the payment',
   'repayment.reject': 'rejected the payment',
   'repayment.cancel': 'cancelled the payment',
+  'repayment.attest': 'recorded the payment as settled (recorded by the trip owner, not confirmed by the other person)',
   'reversal.request': 'asked for a correction',
   'reversal.remind': 'sent a reminder',
   'reversal.acknowledge': 'agreed to the correction',
@@ -54,6 +55,7 @@ const VERBS: Record<RepaymentEventAction, string> = {
   'reversal.override_approve': 'approved the admin override',
   'reversal.override_refuse': 'refused the admin override',
   'reversal.apply': 'The correction was applied',
+  'reversal.owner_apply': 'undid the payment (recorded by the trip owner)',
 };
 
 /** The history of a repayment as sentences, oldest first, from the stored events. The actor and the represented person stay distinct. */
@@ -66,6 +68,12 @@ export function eventLines(events: readonly RepaymentEvent[], name: Name): Event
       return { text, onBehalfOf: proxy ? name(e.representedMemberId) : null, at: e.actedAt, action: e.action, reason: e.reason };
     });
 }
+
+/** The short label shown on a repayment the trip owner recorded alone. Never "confirmed". */
+export const OWNER_ATTESTED_LABEL = 'Recorded by trip owner';
+/** The plain sentence that goes with the label. */
+export const OWNER_ATTESTED_NOTE = 'Recorded by the trip owner. It was not independently confirmed by the other person.';
+export const isOwnerAttested = (r: Pick<Repayment, 'confirmationBasis'>): boolean => r.confirmationBasis === 'owner_attested';
 
 /** "Asha → Ravi" with both names, for a repayment. */
 export const directionText = (r: Pick<Repayment, 'fromMemberId' | 'toMemberId'>, name: Name): string => `${name(r.fromMemberId)} paid ${name(r.toMemberId)}`;

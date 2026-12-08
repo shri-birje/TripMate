@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { parseRupees } from './money';
-import { SUPPORTED_CURRENCIES } from './profile';
+import { SUPPORTED_CURRENCIES } from './currency';
+import { COVER_KEYS } from './tripCovers';
 
 /**
  * Rules and helpers for trips. Used by the app's forms now and by anything
@@ -137,6 +138,8 @@ export const TripCreateSchema = z
       .transform((v) => (v === '' ? null : v)),
     budget: budgetField,
     currency: z.enum(SUPPORTED_CURRENCIES, { error: 'Choose a currency from the list' }),
+    /** Chosen cover key; null = automatic. Omitted = on create automatic, on edit unchanged. */
+    coverKey: z.enum(COVER_KEYS, { error: 'Choose a cover from the list' }).nullable().optional(),
   })
   .refine((t) => datesInOrder(t), {
     path: ['endDate'],
@@ -159,6 +162,8 @@ export function createTripRpcArgs(t: TripCreateInput) {
     p_description: t.description,
     p_budget_minor: t.budgetMinor,
     p_currency: t.currency,
+    // Only sent when a cover was chosen (or explicitly set to automatic); otherwise the database default (automatic) applies.
+    ...(t.coverKey !== undefined ? { p_cover_key: t.coverKey } : {}),
   };
 }
 
@@ -175,6 +180,8 @@ export interface TripRow {
   budget_minor: number | string | null;
   currency: string;
   cover_image_path: string | null;
+  /** Chosen cover key; null/absent = automatic. */
+  cover_key?: string | null;
   status: string;
   created_by: string;
   created_at: string;
@@ -197,6 +204,8 @@ export interface Trip {
   budgetMinor: number | null;
   currency: string;
   coverImagePath: string | null;
+  /** Chosen cover key, or null = automatic. */
+  coverKey: string | null;
   status: 'active' | 'archived';
   createdBy: string;
   createdAt: string;
@@ -218,6 +227,7 @@ export function tripFromRow(row: TripListRow): Trip {
     budgetMinor: budget !== null && Number.isSafeInteger(budget) ? budget : null,
     currency: row.currency.trim(),
     coverImagePath: row.cover_image_path,
+    coverKey: row.cover_key ?? null,
     status: row.status === 'archived' ? 'archived' : 'active',
     createdBy: row.created_by,
     createdAt: row.created_at,

@@ -30,12 +30,12 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 const repayment = (over: Partial<Repayment> = {}): Repayment => ({
   id: 'r1', tripId: 't', fromMemberId: RAVI, toMemberId: PRIYA, amountMinor: 50000, method: 'cash', note: null, status: 'pending', createdBy: RAVI, createdAt: iso(NOW - DAY),
-  decidedBy: null, decidedAt: null, decisionNote: null, version: 1, ...over,
+  decidedBy: null, decidedAt: null, decisionNote: null, confirmationBasis: 'counterparty', version: 1, ...over,
 });
 const confirmed = (over: Partial<Repayment> = {}) => repayment({ status: 'confirmed', decidedBy: PRIYA, decidedAt: iso(NOW - DAY / 2), version: 2, ...over });
 const reversal = (over: Partial<RepaymentReversal> = {}): RepaymentReversal => ({
   id: 'v1', tripId: 't', repaymentId: 'r1', status: 'requested', requestedBy: PRIYA, requestedFor: PRIYA, requestedAt: iso(NOW - 15 * DAY), reason: 'Only part arrived',
-  overrideProposedBy: null, overrideCategory: null, overrideReason: null, overrideProposedAt: null, decidedBy: null, decidedAt: null, decisionNote: null, isOverride: false, version: 1, ...over,
+  overrideProposedBy: null, overrideCategory: null, overrideReason: null, overrideProposedAt: null, decidedBy: null, decidedAt: null, decisionNote: null, isOverride: false, ownerApplied: false, version: 1, ...over,
 });
 const remind = (id: number, reversalId: string, at: number, by = PRIYA): RepaymentEvent => ({ id, repaymentId: 'r1', reversalId, action: 'reversal.remind', fromStatus: 'requested', toStatus: 'requested', actorMemberId: by, representedMemberId: by, reason: null, actedAt: iso(at) });
 

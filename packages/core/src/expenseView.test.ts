@@ -134,9 +134,10 @@ describe('formToDraft', () => {
 
   it('with the trip and the current members known, a day outside the trip and a former member are refused', () => {
     const ctx = { tripStart: '2026-12-27', tripEnd: '2026-12-30', activeMemberIds: [A, B, C] };
-    const outside = formToDraft(form({ date: '31/12/2026' }), ctx);
+    const outside = formToDraft(form({ date: '29/06/2027' }), ctx);
     expect(outside.ok).toBe(false);
-    expect(!outside.ok && outside.errors.date).toMatch(/trip's dates/);
+    expect(!outside.ok && outside.errors.date).toMatch(/180 days after/);
+    expect(formToDraft(form({ date: '31/12/2026' }), ctx).ok).toBe(true); // just after the trip is allowed
     const former = formToDraft(form({ participantIds: [A, D] }), ctx);
     expect(!former.ok && former.errors.participants).toMatch(/on the trip/);
     const formerPayer = formToDraft(form({ payerAmounts: { [D]: '' } }), ctx);

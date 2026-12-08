@@ -49,6 +49,8 @@ export interface RepaymentRowRecord {
   decided_by: string | null;
   decided_at: string | null;
   decision_note: string | null;
+  /** 'counterparty' or 'owner_attested'; absent in older rows means counterparty. */
+  confirmation_basis?: string;
   version: number;
 }
 
@@ -69,6 +71,7 @@ export interface ReversalRowRecord {
   decided_at: string | null;
   decision_note: string | null;
   is_override: boolean;
+  owner_applied?: boolean;
   version: number;
 }
 
@@ -86,6 +89,9 @@ export interface RepaymentEventRowRecord {
 }
 
 // ---- domain types
+/** How a confirmed repayment was confirmed: by the other person, or recorded by the trip owner alone (M8). */
+export type ConfirmationBasis = 'counterparty' | 'owner_attested';
+
 export interface Repayment {
   id: string;
   tripId: string;
@@ -104,6 +110,8 @@ export interface Repayment {
   decidedBy: string | null;
   decidedAt: string | null;
   decisionNote: string | null;
+  /** counterparty = confirmed by the other person; owner_attested = recorded by the trip owner alone. Never changes. */
+  confirmationBasis: ConfirmationBasis;
   version: number;
 }
 
@@ -126,13 +134,15 @@ export interface RepaymentReversal {
   decidedAt: string | null;
   decisionNote: string | null;
   isOverride: boolean;
+  /** True when the trip owner undid an owner-attested repayment alone. */
+  ownerApplied: boolean;
   version: number;
 }
 
 export const REPAYMENT_EVENT_ACTIONS = [
-  'repayment.create', 'repayment.confirm', 'repayment.reject', 'repayment.cancel',
+  'repayment.create', 'repayment.confirm', 'repayment.reject', 'repayment.cancel', 'repayment.attest',
   'reversal.request', 'reversal.remind', 'reversal.acknowledge', 'reversal.decline', 'reversal.withdraw',
-  'reversal.override_propose', 'reversal.override_approve', 'reversal.override_refuse', 'reversal.apply',
+  'reversal.override_propose', 'reversal.override_approve', 'reversal.override_refuse', 'reversal.apply', 'reversal.owner_apply',
 ] as const;
 export type RepaymentEventAction = (typeof REPAYMENT_EVENT_ACTIONS)[number];
 
@@ -170,7 +180,8 @@ export function repaymentFromRow(value: unknown): Repayment | null {
   if (r.status === 'pending' ? r.decided_by !== null || r.decided_at !== null || r.decision_note !== null : !decided) return null;
   return {
     id: r.id, tripId: r.trip_id, fromMemberId: r.from_member_id, toMemberId: r.to_member_id, amountMinor: r.amount_minor, method: r.method, note: r.note,
-    status: r.status, createdBy: r.created_by, createdAt: r.created_at, decidedBy: r.decided_by, decidedAt: r.decided_at, decisionNote: r.decision_note, version: r.version,
+    status: r.status, createdBy: r.created_by, createdAt: r.created_at, decidedBy: r.decided_by, decidedAt: r.decided_at, decisionNote: r.decision_note,
+    confirmationBasis: r.confirmation_basis === 'owner_attested' ? 'owner_attested' : 'counterparty', version: r.version,
   };
 }
 
@@ -184,7 +195,8 @@ export function reversalFromRow(value: unknown): RepaymentReversal | null {
   return {
     id: r.id, tripId: r.trip_id, repaymentId: r.repayment_id, status: r.status, requestedBy: r.requested_by, requestedFor: r.requested_for, requestedAt: r.requested_at,
     reason: r.reason, overrideProposedBy: r.override_proposed_by, overrideCategory: r.override_category, overrideReason: r.override_reason,
-    overrideProposedAt: r.override_proposed_at, decidedBy: r.decided_by, decidedAt: r.decided_at, decisionNote: r.decision_note, isOverride: r.is_override, version: r.version,
+    overrideProposedAt: r.override_proposed_at, decidedBy: r.decided_by, decidedAt: r.decided_at, decisionNote: r.decision_note, isOverride: r.is_override,
+    ownerApplied: r.owner_applied === true, version: r.version,
   };
 }
 

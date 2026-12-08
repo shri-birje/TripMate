@@ -1,3 +1,4 @@
+import { EXPENSE_DAYS_AFTER_TRIP, EXPENSE_DAYS_BEFORE_TRIP, expenseDateInWindow } from './expenseDays';
 import { partsOfIso } from './calendar';
 import { BASIS_POINTS_TOTAL, computeSplit, type SplitSpec } from './split';
 import { isValidTripId } from './tripDetails';
@@ -78,7 +79,7 @@ export interface CleanExpense {
 }
 
 export interface DraftContext {
-  /** When given, the day must lie inside the trip (the database checks this again). */
+  /** When both are given, the day must lie in the allowed window around the trip: 365 days before the start to 180 days after the end (ADR-072; the database checks this again). */
   tripStart?: string;
   tripEnd?: string;
   /** When given, every participant and payer must be one of these (current members; the database checks this again). */
@@ -109,8 +110,7 @@ export function validateExpenseDraft(draft: ExpenseDraft, ctx: DraftContext = {}
   if (draft.amountMinor > EXPENSE_AMOUNT_MAX) return fail('That amount is too large.', 'amount');
 
   if (typeof draft.spentOn !== 'string' || !ISO_DAY.test(draft.spentOn) || partsOfIso(draft.spentOn) === null) return fail('Choose the day the money was spent.', 'date');
-  if (ctx.tripStart && draft.spentOn < ctx.tripStart) return fail("The day has to fall within the trip's dates.", 'date');
-  if (ctx.tripEnd && draft.spentOn > ctx.tripEnd) return fail("The day has to fall within the trip's dates.", 'date');
+  if (ctx.tripStart && ctx.tripEnd && !expenseDateInWindow(draft.spentOn, ctx.tripStart, ctx.tripEnd)) return fail(EXPENSE_DATE_WINDOW_MESSAGE, 'date');
 
   if (draft.categoryKey !== null && (typeof draft.categoryKey !== 'string' || !KEY.test(draft.categoryKey))) return fail('Pick a category from the list.', 'category');
 
@@ -250,6 +250,8 @@ export interface ExpenseRowRecord {
   spent_on: string;
   notes: string | null;
   split_method: string;
+  /** 'shared' or 'personal'; absent in older rows means shared. */
+  scope?: string;
   created_by: string;
   updated_by: string | null;
   created_at: string;
@@ -278,6 +280,9 @@ export interface CategoryRowRecord {
   sort_order: number;
 }
 
+/** shared = visible to the whole trip and part of the balances; personal = visible only to its creator and never part of any balance (M8). */
+export type ExpenseScope = 'shared' | 'personal';
+
 export interface StoredExpense {
   id: string;
   tripId: string;
@@ -294,6 +299,8 @@ export interface StoredExpense {
   version: number;
   deleted: boolean;
   deletedAt: string | null;
+  /** Absent means shared. */
+  scope?: ExpenseScope;
   /** How the cost was split. */
   splitMethod: SplitMethod;
   payers: ExpensePayer[];
@@ -330,6 +337,7 @@ export function expensesFromRows(expenses: readonly ExpenseRowRecord[], payers: 
     result.push({
       id: e.id,
       tripId: e.trip_id,
+      scope: e.scope === 'personal' ? 'personal' : 'shared',
       title: e.title,
       amountMinor: e.amount_minor,
       categoryId: e.category_id,
@@ -403,3 +411,6 @@ export const balanceLineFromRow = (r: BalanceRowRecord): TripBalanceLine => ({
   netMinor: r.net_minor,
 });
 export const isSettled = (line: TripBalanceLine): boolean => line.netMinor === 0;
+
+/** What to say when a day is too far from the trip. */
+export const EXPENSE_DATE_WINDOW_MESSAGE = `The day has to be within ${EXPENSE_DAYS_BEFORE_TRIP} days before the trip starts and ${EXPENSE_DAYS_AFTER_TRIP} days after it ends.`;

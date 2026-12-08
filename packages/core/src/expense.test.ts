@@ -69,8 +69,12 @@ describe('validateExpenseDraft', () => {
     const ctx = { tripStart: '2026-12-27', tripEnd: '2026-12-30' };
     expect(validateExpenseDraft(draft({ spentOn: '2026-12-27' }), ctx).ok).toBe(true);
     expect(validateExpenseDraft(draft({ spentOn: '2026-12-30' }), ctx).ok).toBe(true);
-    expect(bad({ spentOn: '2026-12-26' }, ctx)).toMatch(/trip's dates/);
-    expect(bad({ spentOn: '2026-12-31' }, ctx)).toMatch(/trip's dates/);
+    // days just outside the trip are now fine (advance bookings, late charges); beyond the window (365 before, 180 after) they are not
+    expect(validateExpenseDraft(draft({ spentOn: '2026-12-26' }), ctx).ok).toBe(true);
+    expect(validateExpenseDraft(draft({ spentOn: '2026-12-31' }), ctx).ok).toBe(true);
+    expect(validateExpenseDraft(draft({ spentOn: '2025-12-27' }), ctx).ok).toBe(true);
+    expect(bad({ spentOn: '2025-12-26' }, ctx)).toMatch(/365 days before/);
+    expect(bad({ spentOn: '2027-06-29' }, ctx)).toMatch(/180 days after/);
   });
 
   it('participants: at least one, no duplicates (even in different letter case), valid ids, at most 50', () => {

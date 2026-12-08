@@ -37,7 +37,7 @@ export interface SplitVector {
 
 export type SplitMethodName = 'equal' | 'exact' | 'percentage' | 'shares';
 
-const [A, B, C, D] = [MEMBER_IDS.A!, MEMBER_IDS.B!, MEMBER_IDS.C!, MEMBER_IDS.D!];
+const [A, B, C] = [MEMBER_IDS.A!, MEMBER_IDS.B!, MEMBER_IDS.C!];
 const seven = [1, 2, 3, 4, 5, 6, 7].map((n) => vid(`5${n}`)); // ...000000000051 to ...000000000057, ascending
 
 export const SPLIT_VECTORS: SplitVector[] = [

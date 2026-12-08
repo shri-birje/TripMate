@@ -71,3 +71,56 @@ export function groupExpensesByDay<T extends { spentOn: string; amountMinor: num
   // ISO days sort correctly as plain text
   return [...byDay.values()].sort((x, y) => (x.dateIso < y.dateIso ? -1 : x.dateIso > y.dateIso ? 1 : 0));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// M8 (ADR-072): spending before and after the trip
+// ---------------------------------------------------------------------------------------------------------------------
+/** An expense date may be this many days before the trip starts ... */
+export const EXPENSE_DAYS_BEFORE_TRIP = 365;
+/** ... and this many days after it ends. Mirrors the database rule (migration #14). */
+export const EXPENSE_DAYS_AFTER_TRIP = 180;
+
+/** Adds whole calendar days to an ISO day (UTC calendar arithmetic; null if the day is not real). */
+export function addDaysIso(iso: string, days: number): string | null {
+  const p = partsOfIso(iso);
+  if (!p) return null;
+  const d = new Date(Date.UTC(p.year, p.month - 1, p.day) + days * MS_PER_DAY);
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+/** The earliest and latest dates an expense of this trip may carry. */
+export function expenseDateWindow(tripStartIso: string, tripEndIso: string): { from: string; to: string } | null {
+  const from = addDaysIso(tripStartIso, -EXPENSE_DAYS_BEFORE_TRIP);
+  const to = addDaysIso(tripEndIso, EXPENSE_DAYS_AFTER_TRIP);
+  return from && to ? { from, to } : null;
+}
+
+export function expenseDateInWindow(spentOn: string, tripStartIso: string, tripEndIso: string): boolean {
+  const w = expenseDateWindow(tripStartIso, tripEndIso);
+  return !!w && spentOn >= w.from && spentOn <= w.to;
+}
+
+export type ExpenseSection = 'before' | 'during' | 'after';
+
+export const expenseSection = (spentOn: string, tripStartIso: string, tripEndIso: string): ExpenseSection => (spentOn < tripStartIso ? 'before' : spentOn > tripEndIso ? 'after' : 'during');
+
+export interface ExpenseSections<T> {
+  /** "Before the trip": days before the start, oldest first. Empty when there are none (the screen then shows no such section). */
+  before: ExpenseDayGroup<T>[];
+  /** Trip days (Day 1, Day 2, ...), oldest first. */
+  days: ExpenseDayGroup<T>[];
+  /** "After the trip": days after the end, oldest first. Empty when there are none. */
+  after: ExpenseDayGroup<T>[];
+  beforeTotalMinor: number;
+  afterTotalMinor: number;
+}
+
+/** Groups expenses into Before the trip, the numbered trip days, and After the trip. Only sections that have expenses are non-empty. */
+export function groupExpensesIntoSections<T extends { spentOn: string; amountMinor: number }>(expenses: readonly T[], tripStartIso: string, tripEndIso: string): ExpenseSections<T> {
+  const all = groupExpensesByDay(expenses, tripStartIso);
+  const before = all.filter((g) => g.dateIso < tripStartIso);
+  const after = all.filter((g) => g.dateIso > tripEndIso);
+  const days = all.filter((g) => g.dateIso >= tripStartIso && g.dateIso <= tripEndIso);
+  const total = (gs: ExpenseDayGroup<T>[]) => gs.reduce((a, g) => addMinor(a, g.totalMinor), 0);
+  return { before, days, after, beforeTotalMinor: total(before), afterTotalMinor: total(after) };
+}

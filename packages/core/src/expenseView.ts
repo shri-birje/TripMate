@@ -379,8 +379,10 @@ export function paidByLabel(e: StoredExpense, labels: ReadonlyMap<string, Person
 
 /** How many live (not deleted) expenses there are and their total, for the trip summary line. */
 export function expenseTotals(expenses: readonly StoredExpense[]): { count: number; totalMinor: number; deletedCount: number } {
-  const live = expenses.filter((e) => !e.deleted);
-  return { count: live.length, totalMinor: sumMinor(live.map((e) => e.amountMinor)), deletedCount: expenses.length - live.length };
+  // The trip total is the SHARED total: a private expense is visible only to its owner, so counting it would make the total differ per person.
+  const shared = expenses.filter((e) => e.scope !== 'personal');
+  const live = shared.filter((e) => !e.deleted);
+  return { count: live.length, totalMinor: sumMinor(live.map((e) => e.amountMinor)), deletedCount: shared.length - live.length };
 }
 
 export type BalanceKind = 'owed' | 'owes' | 'settled';

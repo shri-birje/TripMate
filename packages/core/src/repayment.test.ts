@@ -54,7 +54,7 @@ describe('reading repayments strictly', () => {
   it('a pending row becomes a domain repayment', () => {
     expect(repaymentFromRow(row())).toEqual({
       id: R, tripId: T, fromMemberId: A, toMemberId: B, amountMinor: 30000, method: 'cash', note: null, status: 'pending', createdBy: A, createdAt: '2026-11-26T10:00:00Z',
-      decidedBy: null, decidedAt: null, decisionNote: null, version: 1,
+      decidedBy: null, decidedAt: null, decisionNote: null, confirmationBasis: 'counterparty', version: 1,
     });
   });
 
@@ -112,7 +112,7 @@ describe('reading reversals and events', () => {
   });
 
   it('every event action in the database is known, with the actor and the represented participant both kept', () => {
-    expect(REPAYMENT_EVENT_ACTIONS).toHaveLength(13);
+    expect(REPAYMENT_EVENT_ACTIONS).toHaveLength(15);
     const e = repaymentEventFromRow(eventRow({ action: 'reversal.request', actor_member_id: A, represented_member_id: G, reversal_id: V }))!;
     expect(e).toMatchObject({ actorMemberId: A, representedMemberId: G, reversalId: V });
     expect(eventActors(e)).toEqual({ actorMemberId: A, representedMemberId: G, isProxy: true });

@@ -88,3 +88,15 @@ The native (CMake) build mirrors absolute source paths and exceeds Windows' 260-
 
 Build only (no phone): `cd apps\app\android; .\gradlew.bat assembleDebug` gives `app\build\outputs\apk\debug\app-debug.apk`.
 
+
+## Phone shows "development build crashed" or a blank screen
+Symptom: the dev launcher reports a crash or shows `java.net.ConnectException` / `SocketTimeoutException: failed to connect to /127.0.0.1 (port 8081)`; Metro never prints "Android Bundled". Cause seen on 2026-12-09: the USB `adb reverse` tunnel was listed but never forwarded connections to the PC, so the app could not download its JavaScript. Check from the PC: `adb shell "printf 'GET /status HTTP/1.0\r\n\r\n' | nc -w 6 127.0.0.1 8081"` should print `HTTP/1.1 200`; if it times out, the tunnel is broken.
+
+Workaround that does not need USB forwarding (phone and PC on the same Wi-Fi):
+```powershell
+cd E:\TripMate\apps\app
+$env:REACT_NATIVE_PACKAGER_HOSTNAME="<PC Wi-Fi IPv4>"
+npx expo start --dev-client --lan --port 8082
+adb shell am start -a android.intent.action.VIEW -d "exp+tripmate://?__expo_url=http%3A%2F%2F<PC Wi-Fi IPv4>%3A8082" com.tripmate.app
+```
+The app should then log `Running "main"` and show the sign-in screen. A `ClassNotFoundException: expo.modules.splashscreen.SplashScreenManager` line from DevLauncherController is logged but did not stop the app from rendering. The dependency drift (expo 58.0.25 vs ~58.1.1) was not the cause. The first launch also shows Expo's developer-menu introduction; tap Continue.

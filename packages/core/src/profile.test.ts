@@ -4,6 +4,8 @@ import {
   ProfileUpdateSchema,
   profileDetailsToRow,
   SignInSchema,
+  NewPasswordSchema,
+  PasswordResetRequestSchema,
   SignUpSchema,
   profileFromRow,
   profileUpdateToRow,
@@ -156,5 +158,42 @@ describe('profile mapping', () => {
 
   it('trims padding from the fixed-width currency column', () => {
     expect(profileFromRow({ ...row, preferred_currency: 'INR ' }).preferredCurrency).toBe('INR');
+  });
+});
+
+describe('PasswordResetRequestSchema', () => {
+  it('trims and lower-cases the email', () => {
+    expect(validate(PasswordResetRequestSchema, { email: '  Asha@Example.COM ' })).toEqual({ ok: true, data: { email: 'asha@example.com' } });
+  });
+  it('rejects an invalid address with a field error', () => {
+    const r = validate(PasswordResetRequestSchema, { email: 'not-an-email' });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors.email).toBeTruthy();
+  });
+});
+
+describe('NewPasswordSchema (same rules as registration, entered twice)', () => {
+  it('accepts a matching valid password', () => {
+    const r = validate(NewPasswordSchema, { password: 'Trip2026ok', confirmPassword: 'Trip2026ok' });
+    expect(r.ok).toBe(true);
+  });
+  it('requires a letter and a number, like registration', () => {
+    const r = validate(NewPasswordSchema, { password: 'onlyletters', confirmPassword: 'onlyletters' });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors.password).toMatch(/letter and one number/);
+  });
+  it('rejects a short password', () => {
+    const r = validate(NewPasswordSchema, { password: 'a1', confirmPassword: 'a1' });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors.password).toMatch(/at least/);
+  });
+  it('rejects a mismatch on the confirm field', () => {
+    const r = validate(NewPasswordSchema, { password: 'Trip2026ok', confirmPassword: 'Trip2026no' });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors.confirmPassword).toMatch(/do not match/);
+  });
+  it('rejects an empty confirmation', () => {
+    const r = validate(NewPasswordSchema, { password: 'Trip2026ok', confirmPassword: '' });
+    expect(r.ok).toBe(false);
   });
 });

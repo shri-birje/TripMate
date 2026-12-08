@@ -28,6 +28,19 @@ export const supabase: SupabaseClient | null = config.ok
     })
   : null;
 
+/**
+ * Set the moment Supabase reports a PASSWORD RECOVERY session. It is registered here, right after the client is created, because on the
+ * website the client exchanges the recovery code from the address during its own start-up, before any screen exists to listen.
+ * Only a genuine exchange (this browser holds the matching one-time verifier) sets it, so a crafted address cannot.
+ * It carries no token and no code.
+ */
+export const recoverySignal = { seen: false };
+if (supabase) {
+  supabase.auth.onAuthStateChange((event) => {
+    if (event === 'PASSWORD_RECOVERY') recoverySignal.seen = true;
+  });
+}
+
 // On phones, background apps cannot refresh tokens reliably: pause while hidden, resume when shown.
 if (supabase && Platform.OS !== 'web') {
   AppState.addEventListener('change', (state) => {

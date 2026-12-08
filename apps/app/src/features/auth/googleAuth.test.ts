@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseOAuthCallback, signInWithGoogle, type AuthBrowser, type OAuthApi } from './googleAuth';
+import { parseOAuthCallback, resumeGoogleCallback, signInWithGoogle, type AuthBrowser, type OAuthApi } from './googleAuth';
 
 const REDIRECT = 'tripmate://auth-callback';
 
@@ -121,5 +121,42 @@ describe('exact redirect matching and single flight (added with the OAuth review
     await signInWithGoogle(a, { platform: 'native', redirectTo: REDIRECT, browser: b });
     await signInWithGoogle(a, { platform: 'native', redirectTo: REDIRECT, browser: b });
     expect(a.exchangeCodeForSession).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('resumeGoogleCallback (Android ended the process while the system browser was open)', () => {
+  it('exchanges the one-time code from our exact address once', async () => {
+    const exchange = vi.fn(async () => ({ data: { session: { ok: true } }, error: null }));
+    expect(await resumeGoogleCallback({ exchangeCodeForSession: exchange }, `${REDIRECT}?code=resume-1`, REDIRECT)).toBe('signed_in');
+    expect(exchange).toHaveBeenCalledTimes(1);
+    // the same address seen again (a repeated link event, a re-render) never uses the code twice
+    expect(await resumeGoogleCallback({ exchangeCodeForSession: exchange }, `${REDIRECT}?code=resume-1`, REDIRECT)).toBe('ignored');
+    expect(exchange).toHaveBeenCalledTimes(1);
+  });
+  it('ignores anything that is not our exact callback address, including the password-reset address', async () => {
+    const exchange = vi.fn(async () => ({ data: { session: { ok: true } }, error: null }));
+    for (const url of [null, undefined, '', 'tripmate://reset-password?code=abc', 'tripmate://auth-callback/extra?code=abc', 'evil://auth-callback?code=abc', REDIRECT]) {
+      expect(await resumeGoogleCallback({ exchangeCodeForSession: exchange }, url, REDIRECT)).toBe('ignored');
+    }
+    expect(exchange).not.toHaveBeenCalled();
+  });
+  it('reports cancellation and failure without throwing', async () => {
+    const exchange = vi.fn(async () => ({ data: { session: null }, error: { message: 'bad code' } }));
+    expect(await resumeGoogleCallback({ exchangeCodeForSession: exchange }, `${REDIRECT}?error=access_denied`, REDIRECT)).toBe('cancelled');
+    expect(await resumeGoogleCallback({ exchangeCodeForSession: exchange }, `${REDIRECT}?code=resume-2`, REDIRECT)).toBe('failed');
+    const boom = vi.fn(async () => {
+      throw new Error('network');
+    });
+    expect(await resumeGoogleCallback({ exchangeCodeForSession: boom }, `${REDIRECT}?code=resume-3`, REDIRECT)).toBe('failed');
+  });
+  it('does nothing while a button flow is running (that flow does the exchange itself)', async () => {
+    let release: (v: unknown) => void = () => {};
+    const slowBrowser: AuthBrowser = { open: vi.fn(() => new Promise<never>((resolve) => (release = resolve as (v: unknown) => void))) };
+    const exchange = vi.fn(async () => ({ data: { session: { ok: true } }, error: null }));
+    const running = signInWithGoogle(api(), { platform: 'native', redirectTo: REDIRECT, browser: slowBrowser });
+    expect(await resumeGoogleCallback({ exchangeCodeForSession: exchange }, `${REDIRECT}?code=during-flow`, REDIRECT)).toBe('ignored');
+    expect(exchange).not.toHaveBeenCalled();
+    release({ type: 'cancel' });
+    await running;
   });
 });

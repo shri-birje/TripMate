@@ -65,6 +65,22 @@ export const SignInSchema = z.object({
 });
 export type SignInInput = z.infer<typeof SignInSchema>;
 
+/** "Forgot password": only the email. The screen never reveals whether it is registered. */
+export const PasswordResetRequestSchema = z.object({ email: emailSchema });
+export type PasswordResetRequestInput = z.infer<typeof PasswordResetRequestSchema>;
+
+/** Choosing a new password after a recovery link: the same password rules as registration, entered twice. */
+export const NewPasswordSchema = z
+  .object({
+    password: passwordSchema,
+    confirmPassword: z.string().min(1, { error: 'Enter the new password again' }),
+  })
+  .refine((v) => v.password === v.confirmPassword, {
+    path: ['confirmPassword'],
+    error: 'The two passwords do not match',
+  });
+export type NewPasswordInput = z.infer<typeof NewPasswordSchema>;
+
 export const ProfileUpdateSchema = z.object({
   displayName: displayNameSchema,
   upiId: upiIdSchema,

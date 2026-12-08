@@ -340,3 +340,23 @@ Apply migrations #14, #15, #16 and #17 in that order, one at a time, each wrappe
 ## M8.1 setup (#18 and #19 APPLIED LIVE by the owner, user-reported 2026-12-07; Google setup still pending)
 
 Order: #14, #15, #16, #17, then #18 (enforcement OFF). Take a backup first (the private development notes, verified against Supabase CLI 3.5.0). Google provider: see the private development notes and plan section 4. Redirect URLs: your web origin followed by `/**`, `http://localhost:8081/**`, and `tripmate://**`.
+
+## Password recovery (Forgot password)
+
+The app uses Supabase's own recovery (`resetPasswordForEmail`, the PKCE code exchange and `updateUser`). There is no custom token system and no database change.
+
+**How it works.** Sign-in has a "Forgot password?" link. The person enters an email and always sees the same neutral confirmation, whether or not the address is registered. Supabase emails a link that returns to `/reset-password` on the website, or to `tripmate://reset-password` on Android, with a one-time code. The app exchanges the code for a recovery session that can only be used to choose a new password; it never opens Home. After the new password is saved, every session of the account is ended and the person signs in again. A recovery session that is left unfinished is kept as a recovery session after a restart and is ended after one hour.
+
+**Dashboard settings (one-time).** Authentication > URL Configuration > Redirect URLs > Add URL. Add exactly:
+
+| Platform | Redirect URL |
+|---|---|
+| Website, local development | `http://localhost:8081/reset-password` |
+| Website, production (when deployed) | `https://<your web origin>/reset-password` |
+| Android development build and release app | `tripmate://reset-password` |
+
+No wildcards. The sign-in redirect URLs you already added (`.../auth-callback`, `tripmate://auth-callback`) are separate and stay as they are. Keep "Confirm email" ON (Authentication > Sign In / Providers > Email). The default **Reset Password** email template (Authentication > Emails > Templates, which shows `{{ .ConfirmationURL }}`) works unchanged with PKCE; do not replace it with a token-hash link. Menu names have moved between dashboard versions; use the dashboard search if you do not see them.
+
+**Same device and browser.** With PKCE the link only works in the browser (or on the phone) where it was requested, because the matching one-time verifier is stored there. A link opened somewhere else cannot be used, and the screen says so and offers a new link. The forgot-password confirmation tells the person to open the link on the same device.
+
+**Email delivery (must be addressed before public deployment).** Supabase's [production checklist](https://supabase.com/docs/guides/deployment/going-into-prod) lists the built-in email service at 2 emails per hour, and its [SMTP guide](https://supabase.com/docs/guides/auth/auth-smtp) describes it as best-effort for trying out Auth, not for production. Some third-party guides also say it only delivers to project team members; that is not stated in the pages above, so treat it as unverified. For real users, configure a custom SMTP provider (Authentication > Emails > SMTP Settings) and raise the hourly limit under Authentication > Rate Limits (custom SMTP starts at 30 per hour). The app also waits 60 seconds before "Send again". Until then, test with an address that belongs to your own team.

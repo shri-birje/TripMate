@@ -24,7 +24,7 @@ Local development is complete through milestone 8 and the database migrations (#
 - **Expenses:** shared or private expenses with one or several payers; equal, exact, percentage or share-based splits; categories; edit history; delete and restore.
 - **Balances and repayments:** who owes whom, suggested payments, and a repayment flow (record, confirm or reject by the receiver, cancel while pending).
 - **Budgets and insights:** trip, category and personal budgets; trip and account-wide spending insights.
-- **Accounts:** email sign-up and sign-in, light/dark/system appearance, profile photo, default currency, privacy and data pages.
+- **Accounts:** email sign-up and sign-in, Continue with Google, password recovery by email, light/dark/system appearance, profile photo, default currency, privacy and data pages.
 - **Responsive:** phone and desktop layouts from the same screens.
 
 ## Technology
@@ -92,7 +92,7 @@ npm run api:dev        # optional: API at http://localhost:8787/v1/health
 
 Create `apps/app/.env` from `apps/app/.env.example` and follow [docs/SUPABASE_SETUP.md](docs/SUPABASE_SETUP.md) (migrations, dashboard settings). Without a key the app shows a clear "Setup needed" screen. Variables starting with `EXPO_PUBLIC_` are visible to anyone, so they may hold public values only.
 
-Optional: [Google sign-in](docs/GOOGLE_AUTH_SETUP.md) and the [Android development build](docs/ANDROID_DEV_BUILD.md). Deployment plan: [docs/DEPLOYMENT_ARCHITECTURE.md](docs/DEPLOYMENT_ARCHITECTURE.md).
+Optional: [Google sign-in](docs/GOOGLE_AUTH_SETUP.md), [password recovery](docs/SUPABASE_SETUP.md#password-recovery-forgot-password) and the [Android development build](docs/ANDROID_DEV_BUILD.md). Deployment plan: [docs/DEPLOYMENT_ARCHITECTURE.md](docs/DEPLOYMENT_ARCHITECTURE.md).
 
 ## Known limitations
 

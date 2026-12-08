@@ -1,4 +1,4 @@
-import { Link } from 'expo-router';
+import { Link, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { View } from 'react-native';
 import { AppText } from '../../components/AppText';
@@ -13,6 +13,7 @@ import { spacing } from '../../theme/tokens';
 
 export default function SignInScreen() {
   const { signIn } = useAuth();
+  const { reset } = useLocalSearchParams<{ reset?: string }>();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -36,6 +37,11 @@ export default function SignInScreen() {
   return (
     <AuthShell title="Welcome back" subtitle="Sign in to see your trips." nativeTitle="TripMate" nativeSubtitle="Welcome back. Sign in to see your trips.">
       <Card>
+        {reset === 'done' && (
+          <Banner kind="success" testID="reset-done">
+            Password updated. Sign in with your new password.
+          </Banner>
+        )}
         <GoogleButton />
         {formError && <Banner kind="error" testID="form-error">{formError}</Banner>}
         <TextField
@@ -63,6 +69,13 @@ export default function SignInScreen() {
           returnKeyType="go"
           onSubmitEditing={submit}
         />
+        <View style={{ alignItems: 'flex-end' }}>
+          <Link href="/forgot-password" accessibilityRole="link" testID="forgot-password">
+            <AppText variant="small" tone="brand" style={{ fontWeight: '600' }}>
+              Forgot password?
+            </AppText>
+          </Link>
+        </View>
         <Button testID="submit" label="Sign in" onPress={submit} loading={busy} />
       </Card>
 

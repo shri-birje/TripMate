@@ -147,6 +147,10 @@ interface FakeBackend {
   failProfileWrites: boolean;
   /** What the sign-in endpoint should answer. */
   signIn: 'ok' | 'invalid_credentials';
+  /** Password recovery: the one-time code the fake accepts ('ok'), and whether saving a new password fails. */
+  recoveryCode: 'ok' | 'bad';
+  updateUserFails: boolean;
+  passwordChanges?: number;
   /** Legal acceptance (migration #18): 'accepted' (default, so every other scenario is unaffected), 'unaccepted' (the gate is shown), or 'not_installed'. */
   legal: 'accepted' | 'unaccepted' | 'not_installed';
   unexpected: string[];
@@ -232,6 +236,8 @@ function newBackend(): FakeBackend {
     requests: [],
     failProfileWrites: false,
     signIn: 'ok',
+    recoveryCode: 'ok',
+    updateUserFails: false,
     legal: 'accepted',
     unexpected: [],
     trips: [],
@@ -409,6 +415,17 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
         : json(400, { code: 400, error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
     }
     if (url.pathname === '/auth/v1/logout') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } });
+    // ---- password recovery (Supabase's own endpoints; the answer is the same for every address)
+    if (url.pathname === '/auth/v1/recover' && method === 'POST') return json(200, {});
+    if (url.pathname === '/auth/v1/verify' && method === 'POST') return json(200, {});
+    if (url.pathname === '/auth/v1/token' && url.searchParams.get('grant_type') === 'pkce') {
+      return backend.recoveryCode === 'ok' ? json(200, sessionPayload()) : json(400, { code: 400, error_code: 'flow_state_not_found', msg: 'No valid flow state found' });
+    }
+    if (url.pathname === '/auth/v1/user' && method === 'PUT') {
+      if (backend.updateUserFails) return json(422, { code: 422, error_code: 'weak_password', msg: 'Password should be at least 6 characters.' });
+      backend.passwordChanges = (backend.passwordChanges ?? 0) + 1;
+      return json(200, USER);
+    }
     if (url.pathname === '/auth/v1/user') return json(200, USER);
     if (url.pathname === '/rest/v1/profiles' && method === 'GET') return json(200, backend.profile); // .maybeSingle() asks for one object
     if (url.pathname === '/rest/v1/profiles' && method === 'PATCH') {
@@ -7987,6 +8004,227 @@ async function designShots(browser: Awaited<ReturnType<typeof chromium.launch>>)
   }
 }
 
+/**
+ * Y. Password recovery (website): Forgot password, the neutral confirmation, a reset link, the new-password form, sign-out everywhere,
+ * a restart during recovery, and the broken-link cases. Uses Supabase's own endpoints (faked here), never a real account or email.
+ * The one-time verifier is created the way a real person creates it: by asking for the link in the SAME browser.
+ */
+async function recoveryFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\nY. Password recovery (forgot password, reset link, new password)');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  /** Asks for a reset link in this browser and returns the link the email would contain (the return address plus a one-time code). */
+  const requestLink = async (page: Page, backend: FakeBackend, code = 'ok') => {
+    await page.goto(`${BASE}/forgot-password`);
+    await byId(page, 'email').waitFor({ timeout: 20000 });
+    await byId(page, 'email').fill('someone@example.com');
+    await byId(page, 'submit').click();
+    await byId(page, 'reset-sent').waitFor({ timeout: 10000 });
+    const rec = authRequests(backend, '/auth/v1/recover').slice(-1)[0];
+    const redirect = new URL(`https://x${rec?.path ?? ''}`).searchParams.get('redirect_to') ?? '';
+    return redirect + (redirect.includes('?') ? '&' : '?') + `code=${code}`;
+  };
+  try {
+    // ---- A. Forgot password from sign-in
+    {
+      const context = await browser.newContext();
+      const backend = newBackend();
+      await installFakeSupabase(context, backend);
+      const page = await context.newPage();
+      await page.goto(`${BASE}/sign-in`);
+      await byId(page, 'email').waitFor({ timeout: 20000 });
+      await vis(page, 'Forgot password?').click();
+      await page.waitForURL('**/forgot-password', { timeout: 15000 });
+      await byId(page, 'email').waitFor({ timeout: 10000 });
+      check('"Forgot password?" opens the email screen', pathOf(page) === '/forgot-password', pathOf(page));
+
+      await byId(page, 'submit').click();
+      check('empty reset request shows a field message and sends nothing', (await vis(page, 'Enter a valid email address').count()) > 0 && authRequests(backend, '/auth/v1/recover').length === 0);
+
+      await byId(page, 'email').fill('nobody-registered@example.com');
+      await byId(page, 'submit').click();
+      await byId(page, 'reset-sent').waitFor({ timeout: 10000 });
+      check('an unregistered address gets the same neutral confirmation (no enumeration)', (await byId(page, 'reset-sent').innerText()).includes('can be used to reset a password'));
+      const rec = authRequests(backend, '/auth/v1/recover')[0];
+      check('the reset request carries the password-reset return address only', !!rec && decodeURIComponent(rec.path).includes(`${BASE}/reset-password`) && !decodeURIComponent(rec.path).includes('auth-callback'), rec?.path);
+      check('the reset request is PKCE (a code challenge, never a token)', !!rec?.body?.code_challenge);
+      check('"Send again" waits before it can be used', await byId(page, 'resend').isDisabled());
+      await shot(page, 'reset-sent-light');
+      await context.close();
+    }
+
+    // ---- B. Reset link -> new password -> sign in again
+    {
+      const context = await browser.newContext();
+      const backend = newBackend();
+      await installFakeSupabase(context, backend);
+      const page = await context.newPage();
+      const link = await requestLink(page, backend);
+      await page.goto(link);
+      await byId(page, 'new-password').waitFor({ timeout: 20000 });
+      check('a reset link opens the new-password form, never Home', pathOf(page) === '/reset-password' && (await byId(page, 'greeting').count()) === 0, pathOf(page));
+      check('the code was exchanged exactly once (PKCE)', authRequests(backend, '/auth/v1/token?grant_type=pkce').length === 1, String(authRequests(backend, '/auth/v1/token?grant_type=pkce').length));
+      check('the form asks for the new password twice', (await byId(page, 'confirm-password').count()) > 0);
+      await shot(page, 'reset-password-light');
+
+      await byId(page, 'new-password').fill('short1');
+      await byId(page, 'confirm-password').fill('short1');
+      await byId(page, 'submit').click();
+      check('a too-short new password gets the same rule as registration', (await vis(page, 'Use at least 8 characters').count()) > 0);
+
+      await byId(page, 'new-password').fill('Trip2026ok');
+      await byId(page, 'confirm-password').fill('Trip2026no');
+      await byId(page, 'submit').click();
+      check('mismatched confirmation is refused before anything is sent', (await vis(page, 'do not match').count()) > 0 && backend.passwordChanges === undefined);
+
+      await byId(page, 'confirm-password').fill('Trip2026ok');
+      await byId(page, 'submit').click();
+      await byId(page, 'reset-done').waitFor({ timeout: 15000 });
+      check('after a successful reset the person lands on sign-in with a confirmation', pathOf(page) === '/sign-in', pathOf(page));
+      check('the new password was sent to Supabase once', backend.passwordChanges === 1, String(backend.passwordChanges));
+      check('every session of the account is ended (global sign-out)', authRequests(backend, '/auth/v1/logout').some((r) => r.path.includes('scope=global')));
+      check('no session is left in the browser', (await page.evaluate((k) => window.localStorage.getItem(k), STORAGE_KEY)) === null);
+      await shot(page, 'reset-done-light');
+
+      // the app is closed to the recovery session afterwards: a protected page sends a signed-out visitor away
+      await page.goto(`${BASE}/profile`);
+      await byId(page, 'landing').waitFor({ timeout: 20000 });
+      check('after the reset the person is signed out (a protected page goes to the landing page)', pathOf(page) === '/welcome', pathOf(page));
+      await context.close();
+    }
+
+    // ---- C. Restart during recovery: the reset screen comes back, Home never appears; an expired recovery session is dropped
+    {
+      const context = await browser.newContext();
+      const backend = newBackend();
+      await installFakeSupabase(context, backend);
+      const page = await context.newPage();
+      const link = await requestLink(page, backend);
+      await page.goto(link);
+      await byId(page, 'new-password').waitFor({ timeout: 20000 });
+      await page.goto(`${BASE}/`);
+      await byId(page, 'new-password').waitFor({ timeout: 20000 });
+      check('after a restart during recovery the app stays on the reset screen (not Home)', pathOf(page) === '/reset-password' && (await byId(page, 'greeting').count()) === 0, pathOf(page));
+      await page.goto(`${BASE}/profile`);
+      await byId(page, 'new-password').waitFor({ timeout: 20000 });
+      check('...and no app page can be opened while recovering', pathOf(page) === '/reset-password', pathOf(page));
+
+      // an abandoned recovery session older than an hour is ended, not resumed
+      await page.evaluate(() => window.localStorage.setItem('tripmate.recovery-session', String(Date.now() - 2 * 60 * 60 * 1000)));
+      await page.goto(`${BASE}/`);
+      await byId(page, 'landing').waitFor({ timeout: 20000 });
+      check('an expired recovery session is ended on the next start (signed out, not Home)', pathOf(page) === '/welcome' && (await page.evaluate((k) => window.localStorage.getItem(k), STORAGE_KEY)) === null, pathOf(page));
+      await context.close();
+    }
+
+    // ---- D. Cancel in dark mode (same look as sign-in)
+    {
+      const context = await browser.newContext({ colorScheme: 'dark' });
+      const backend = newBackend();
+      await installFakeSupabase(context, backend);
+      const page = await context.newPage();
+      const link = await requestLink(page, backend);
+      await page.goto(link);
+      await byId(page, 'new-password').waitFor({ timeout: 20000 });
+      check('device in dark mode: the reset screen follows System and is DARK', (await screenBg(page)) === DARK_BG, await screenBg(page));
+      await shot(page, 'reset-password-dark');
+      await byId(page, 'cancel').click();
+      await page.waitForURL('**/sign-in', { timeout: 15000 });
+      check('Cancel ends the recovery session and returns to sign-in without changing the password', backend.passwordChanges === undefined && (await page.evaluate((k) => window.localStorage.getItem(k), STORAGE_KEY)) === null);
+      await context.close();
+    }
+
+    // ---- E. Broken links
+    {
+      const context = await browser.newContext();
+      const backend = newBackend();
+      await installFakeSupabase(context, backend);
+      const page = await context.newPage();
+      await page.goto(`${BASE}/reset-password`);
+      await byId(page, 'request-new').waitFor({ timeout: 20000 });
+      check('a reset page opened without a link explains what to do', (await vis(page, 'Open the reset link from your email').count()) > 0 && (await byId(page, 'new-password').count()) === 0);
+      await context.close();
+    }
+    {
+      // opened in a browser that did not ask for the link (no verifier): refused, nothing exchanged
+      const context = await browser.newContext();
+      const backend = newBackend();
+      await installFakeSupabase(context, backend);
+      const page = await context.newPage();
+      await page.goto(`${BASE}/reset-password?code=abc-123&flow_id=0123456789abcdef0123456789abcdef`);
+      await byId(page, 'request-new').waitFor({ timeout: 20000 });
+      check('a link opened in another browser is refused with a clear explanation', (await vis(page, 'somewhere other than the browser').count()) > 0 && (await byId(page, 'greeting').count()) === 0);
+      check('...and nothing was exchanged with the server', authRequests(backend, '/auth/v1/token').length === 0);
+      await context.close();
+    }
+    {
+      // an already-used or expired code: the server refuses it
+      const context = await browser.newContext();
+      const backend = newBackend();
+      backend.recoveryCode = 'bad';
+      await installFakeSupabase(context, backend);
+      const page = await context.newPage();
+      const link = await requestLink(page, backend, 'used-before');
+      await page.goto(link);
+      await byId(page, 'request-new').waitFor({ timeout: 20000 });
+      check('an expired or already-used link is refused and never reaches Home', (await byId(page, 'new-password').count()) === 0 && (await byId(page, 'greeting').count()) === 0);
+      await byId(page, 'request-new').click();
+      await page.waitForURL('**/forgot-password', { timeout: 15000 });
+      check('"Request a new link" leads to the email screen', pathOf(page) === '/forgot-password', pathOf(page));
+      await context.close();
+    }
+    {
+      // an error returned by the link itself (Supabase puts it in the address)
+      const context = await browser.newContext();
+      const backend = newBackend();
+      await installFakeSupabase(context, backend);
+      const page = await context.newPage();
+      await page.goto(`${BASE}/reset-password#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired`);
+      await byId(page, 'request-new').waitFor({ timeout: 20000 });
+      check('an expired-link error from Supabase is explained as expired or used', (await vis(page, 'expired or was already used').count()) > 0);
+      await context.close();
+    }
+    {
+      // saving the new password is refused: plain message, stays on the form
+      const context = await browser.newContext();
+      const backend = newBackend();
+      backend.updateUserFails = true;
+      await installFakeSupabase(context, backend);
+      const page = await context.newPage();
+      const link = await requestLink(page, backend);
+      await page.goto(link);
+      await byId(page, 'new-password').waitFor({ timeout: 20000 });
+      await byId(page, 'new-password').fill('Trip2026ok');
+      await byId(page, 'confirm-password').fill('Trip2026ok');
+      await byId(page, 'submit').click();
+      await byId(page, 'form-error').waitFor({ timeout: 10000 });
+      check('a refused new password shows a plain message and the person stays on the form', pathOf(page) === '/reset-password' && (await byId(page, 'new-password').count()) > 0);
+      await context.close();
+    }
+    {
+      // a normal signed-in person who opens the reset page is not turned into a recovery session and keeps their session
+      const context = await browser.newContext();
+      const backend = newBackend();
+      await installFakeSupabase(context, backend);
+      const page = await context.newPage();
+      await page.goto(`${BASE}/sign-in`);
+      await byId(page, 'email').waitFor({ timeout: 20000 });
+      await byId(page, 'email').fill('asha@example.com');
+      await byId(page, 'password').fill('Goa2026trip');
+      await byId(page, 'submit').click();
+      await byId(page, 'greeting').waitFor({ timeout: 20000 });
+      await page.goto(`${BASE}/reset-password?code=crafted-link&flow_id=0123456789abcdef0123456789abcdef`);
+      await byId(page, 'request-new').waitFor({ timeout: 20000 }).catch(() => {});
+      check('a crafted reset address cannot sign a signed-in person out or open the form', (await byId(page, 'new-password').count()) === 0);
+      await page.goto(`${BASE}/`);
+      const home = await byId(page, 'greeting').waitFor({ timeout: 20000 }).then(() => true, () => false);
+      check('...their normal session is untouched (Home still opens)', home);
+      await context.close();
+    }
+  } finally {
+    site.stop();
+  }
+}
+
 async function main() {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {
@@ -8029,11 +8267,14 @@ async function main() {
       await tripFlows(browser);
     } else if (process.env.UI_ONLY === 'H') {
       await phonePickerFlows(browser);
+    } else if (process.env.UI_ONLY === 'Y') {
+      await recoveryFlows(browser);
     } else if (process.env.UI_ONLY === 'C') {
       await coverFlows(browser);
     } else {
       await setupScreens(browser);
       await accountFlows(browser);
+      await recoveryFlows(browser);
       await signedInFlows(browser);
       await tripFlows(browser);
       await detailFlows(browser);

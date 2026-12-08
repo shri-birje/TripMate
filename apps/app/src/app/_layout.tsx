@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Stack } from 'expo-router';
+import { Redirect, Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
 import { Platform } from 'react-native';
@@ -50,9 +50,13 @@ const SIGNED_OUT_HOME = Platform.OS === 'web' ? '/welcome' : '/sign-in';
 function RouteGuard() {
   const { state } = useAuth();
   const { colors, scheme } = useTheme();
+  const pathname = usePathname();
 
   if (state.status === 'loading') return <LoadingScreen />;
   if (state.status === 'unconfigured') return <SetupScreen message={state.message} />;
+  // A password-RECOVERY session (the person followed a reset link) is NOT signed in: whatever address is open, including after a restart,
+  // the only screen available is /reset-password. It can never reach Home, and it is never confused with a Google sign-in.
+  if (state.status === 'recovering' && pathname !== '/reset-password') return <Redirect href="/reset-password" />;
 
   const signedIn = state.status === 'signedIn';
   const waitingInvite = pendingInvite.peek();
@@ -75,6 +79,8 @@ function RouteGuard() {
         <Stack.Screen name="join/[token]" />
         {/* where Google returns to; it only waits for the session and then moves on */}
         <Stack.Screen name="auth-callback" />
+        {/* where a password-reset link returns to: open to everyone, because the person is signed out (or in recovery), never signed in */}
+        <Stack.Screen name="reset-password" />
         <Stack.Screen name="info/[page]" />
       </Stack>
   );

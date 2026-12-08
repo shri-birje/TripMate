@@ -1,4 +1,5 @@
 import { isInviteToken } from '@tripmate/core';
+import { defaultPendingStorage } from './pendingInviteStorage';
 
 /**
  * Remembers an invitation link across sign-in.
@@ -21,15 +22,8 @@ export interface PendingStorage {
   removeItem(key: string): void;
 }
 
-function browserStorage(): PendingStorage | null {
-  try {
-    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
-  } catch {
-    return null;
-  }
-}
 
-export function createPendingInvite(storage: PendingStorage | null = browserStorage(), now: () => number = () => Date.now()) {
+export function createPendingInvite(storage: PendingStorage | null = defaultPendingStorage(), now: () => number = () => Date.now()) {
   let memory: { token: string; at: number } | null = null;
 
   const readStored = (): { token: string; at: number } | null => {

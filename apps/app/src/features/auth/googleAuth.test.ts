@@ -82,3 +82,44 @@ describe('signInWithGoogle', () => {
     expect(r.ok).toBe(false);
   });
 });
+
+describe('exact redirect matching and single flight (added with the OAuth review)', () => {
+  const WEB = 'http://localhost:8081/auth-callback';
+  it('refuses a path that only extends ours', () => {
+    expect(parseOAuthCallback('tripmate://auth-callback/extra?code=abc', REDIRECT)).toEqual({ kind: 'invalid' });
+    expect(parseOAuthCallback('http://localhost:8081/auth-callback/../evil?code=abc', WEB)).toEqual({ kind: 'invalid' });
+  });
+  it('refuses another host on the same scheme', () => {
+    expect(parseOAuthCallback('tripmate://evil.example/auth-callback?code=abc', REDIRECT)).toEqual({ kind: 'invalid' });
+    expect(parseOAuthCallback('http://localhost:8082/auth-callback?code=abc', WEB)).toEqual({ kind: 'invalid' });
+  });
+  it('refuses a different scheme with the same path', () => {
+    expect(parseOAuthCallback('http://localhost:8081/auth-callback?code=abc', REDIRECT)).toEqual({ kind: 'invalid' });
+  });
+  it('reads the code from the fragment too, and the web address exactly', () => {
+    expect(parseOAuthCallback(`${WEB}#code=abc`, WEB)).toEqual({ kind: 'code', code: 'abc' });
+  });
+  it('maps user cancellation to cancelled, not to an error', async () => {
+    const r = await signInWithGoogle(api(), { platform: 'native', redirectTo: REDIRECT, browser: browser({ type: 'success', url: `${REDIRECT}?error=access_denied` }) });
+    expect(r).toEqual({ ok: true, outcome: 'cancelled' });
+  });
+  it('runs one flow for concurrent calls: the code is exchanged once', async () => {
+    const a = api();
+    const b = browser({ type: 'success', url: `${REDIRECT}?code=one-time` });
+    const [r1, r2] = await Promise.all([
+      signInWithGoogle(a, { platform: 'native', redirectTo: REDIRECT, browser: b }),
+      signInWithGoogle(a, { platform: 'native', redirectTo: REDIRECT, browser: b }),
+    ]);
+    expect(r1).toEqual({ ok: true, outcome: 'signed_in' });
+    expect(r2).toEqual(r1);
+    expect(a.exchangeCodeForSession).toHaveBeenCalledTimes(1);
+    expect(b.open).toHaveBeenCalledTimes(1);
+  });
+  it('starts a new flow after the previous one has finished', async () => {
+    const a = api();
+    const b = browser({ type: 'success', url: `${REDIRECT}?code=first` });
+    await signInWithGoogle(a, { platform: 'native', redirectTo: REDIRECT, browser: b });
+    await signInWithGoogle(a, { platform: 'native', redirectTo: REDIRECT, browser: b });
+    expect(a.exchangeCodeForSession).toHaveBeenCalledTimes(2);
+  });
+});

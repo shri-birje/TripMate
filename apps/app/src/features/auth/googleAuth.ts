@@ -32,12 +32,40 @@ export type GoogleOutcome = 'signed_in' | 'redirecting' | 'cancelled';
 
 export type CallbackParse = { kind: 'code'; code: string } | { kind: 'error'; message: string } | { kind: 'invalid' };
 
-/** Reads the result of the browser trip. Only an address that starts with the redirect we asked for is trusted. */
+interface AddressParts {
+  scheme: string;
+  host: string;
+  path: string;
+  query: string;
+  fragment: string;
+}
+
+const ADDRESS = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/i;
+
+/** Splits an address into the parts that must match exactly. Returns null for anything that is not `scheme://host/path...`. */
+function splitAddress(value: string): AddressParts | null {
+  const m = ADDRESS.exec(value);
+  if (!m) return null;
+  return {
+    scheme: (m[1] ?? '').toLowerCase(),
+    host: (m[2] ?? '').toLowerCase(),
+    path: m[3] ?? '',
+    query: m[4] ?? '',
+    fragment: m[5] ?? '',
+  };
+}
+
+/**
+ * Reads the result of the browser trip. The returned address must match the requested redirect EXACTLY in scheme, host and path
+ * (so `tripmate://auth-callbackEVIL`, `tripmate://auth-callback/extra` and `tripmate://other-host/auth-callback` are all refused).
+ * Query and fragment may carry the one-time code or an error.
+ */
 export function parseOAuthCallback(returned: string, redirectTo: string): CallbackParse {
-  if (!returned.startsWith(redirectTo)) return { kind: 'invalid' };
-  const rest = returned.slice(redirectTo.length);
-  if (rest !== '' && !/^[?#/]/.test(rest)) return { kind: 'invalid' }; // "tripmate://auth-callbackEVIL" is not our address
-  const params = new URLSearchParams([...rest.replace(/^[/]/, '').replace(/^[?#]/, '').split(/[?#]/)].join('&'));
+  const expected = splitAddress(redirectTo);
+  const got = splitAddress(returned);
+  if (!expected || !got) return { kind: 'invalid' };
+  if (got.scheme !== expected.scheme || got.host !== expected.host || got.path !== expected.path) return { kind: 'invalid' };
+  const params = new URLSearchParams([got.query, got.fragment].filter(Boolean).join('&'));
   const error = params.get('error') ?? params.get('error_code');
   if (error) return { kind: 'error', message: error === 'access_denied' ? 'cancelled' : (params.get('error_description') ?? error) };
   const code = params.get('code');
@@ -48,7 +76,21 @@ export function parseOAuthCallback(returned: string, redirectTo: string): Callba
 const FAILED = 'Google sign-in did not finish. Please try again.';
 const UNAVAILABLE = 'Google sign-in is not available in this version of the app. Use email and password, or the website.';
 
-export async function signInWithGoogle(
+/** One Google flow at a time: a second tap, or a repeated callback, shares the running flow instead of exchanging the code twice. */
+let inFlight: Promise<AuthResult<GoogleOutcome>> | null = null;
+
+export function signInWithGoogle(
+  api: OAuthApi,
+  opts: { platform: 'web' | 'native'; redirectTo: string; browser?: AuthBrowser | null },
+): Promise<AuthResult<GoogleOutcome>> {
+  if (inFlight) return inFlight;
+  inFlight = runGoogleFlow(api, opts).finally(() => {
+    inFlight = null;
+  });
+  return inFlight;
+}
+
+async function runGoogleFlow(
   api: OAuthApi,
   opts: { platform: 'web' | 'native'; redirectTo: string; browser?: AuthBrowser | null },
 ): Promise<AuthResult<GoogleOutcome>> {

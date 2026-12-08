@@ -28,8 +28,8 @@ describe('friendlyAuthError', () => {
   it.each([
     ['invalid_credentials', /don't match/],
     ['email_not_confirmed', /confirm your email/],
-    ['user_already_exists', /already exists/],
-    ['email_exists', /already exists/],
+    ['user_already_exists', /can be used for a new account.*Continue with Google/],
+    ['email_exists', /can be used for a new account.*Continue with Google/],
     ['weak_password', /too easy to guess/],
     ['over_email_send_rate_limit', /wait a few minutes/],
     ['over_request_rate_limit', /wait a minute/],

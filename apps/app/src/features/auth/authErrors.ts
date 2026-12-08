@@ -15,8 +15,9 @@ export interface AuthErrorLike {
 const BY_CODE: Record<string, string> = {
   invalid_credentials: "That email and password don't match. Check them and try again.",
   email_not_confirmed: 'Please confirm your email first. Check your inbox for the confirmation link.',
-  user_already_exists: 'An account with this email already exists. Try signing in instead.',
-  email_exists: 'An account with this email already exists. Try signing in instead.',
+  // Same neutral answer as a fresh sign-up, so the screen never confirms that an account exists.
+  user_already_exists: 'If this email can be used for a new account, we have sent a confirmation link. If you already have an account, sign in instead, or use Continue with Google.',
+  email_exists: 'If this email can be used for a new account, we have sent a confirmation link. If you already have an account, sign in instead, or use Continue with Google.',
   weak_password: 'That password is too easy to guess. Try a longer one with letters and numbers.',
   over_email_send_rate_limit: 'Too many emails were requested. Please wait a few minutes and try again.',
   over_request_rate_limit: 'Too many attempts. Please wait a minute and try again.',

@@ -76,6 +76,9 @@ export default function SignUpScreen() {
           <AppText variant="small" tone="secondary">
             Nothing arrived? Check your spam folder, wait a few minutes, or try again.
           </AppText>
+          <AppText variant="small" tone="secondary">
+            Signed up with Google for this address before? Use Continue with Google on the sign-in screen instead. No confirmation email is needed.
+          </AppText>
           <Button label="Go to sign in" onPress={() => router.replace('/sign-in')} />
         </Card>
       </AuthShell>

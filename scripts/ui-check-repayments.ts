@@ -25,11 +25,13 @@ export interface RepaymentFakeState {
   readLog: { table: string; from: number }[];
   /** When set, any repayment-table page that starts at or after this row number fails with a dropped connection. */
   failPageFrom: number | null;
+  /** Trips that have EVER had two people with accounts. Permanent, like the database marker. */
+  collaborated: Set<string>;
 }
 
-export const newRepaymentFake = (): RepaymentFakeState => ({ repayments: [], reversals: [], events: [], eventSeq: 0, clockOffsetMs: 0, fail: null, slowMs: 0, lostReply: false, readLog: [], failPageFrom: null });
+export const newRepaymentFake = (): RepaymentFakeState => ({ repayments: [], reversals: [], events: [], eventSeq: 0, clockOffsetMs: 0, fail: null, slowMs: 0, lostReply: false, readLog: [], failPageFrom: null, collaborated: new Set<string>() });
 
-export const REPAYMENT_FNS = ['create_repayment', 'confirm_repayment', 'reject_repayment', 'cancel_repayment', 'request_reversal', 'respond_reversal', 'withdraw_reversal', 'remind_reversal', 'propose_override', 'decide_override'];
+export const REPAYMENT_FNS = ['create_repayment', 'confirm_repayment', 'reject_repayment', 'cancel_repayment', 'request_reversal', 'respond_reversal', 'withdraw_reversal', 'remind_reversal', 'propose_override', 'decide_override', 'create_attested_repayment', 'reverse_attested_repayment'];
 export const REPAYMENT_TABLES = ['repayments', 'repayment_reversals', 'repayment_events'];
 
 type Reply = { status: number; body: unknown; headers?: Record<string, string> } | { abort: true };
@@ -39,8 +41,8 @@ const err = (message: string, details: string | null = null): Reply => ({ status
 const ok = (body: unknown): Reply => ({ status: 200, body });
 
 const TABLE_COLUMNS: Record<string, string[]> = {
-  repayments: ['id', 'trip_id', 'from_member_id', 'to_member_id', 'amount_minor', 'method', 'note', 'status', 'created_by', 'created_at', 'decided_by', 'decided_at', 'decision_note', 'version'],
-  repayment_reversals: ['id', 'trip_id', 'repayment_id', 'status', 'requested_by', 'requested_for', 'requested_at', 'reason', 'override_proposed_by', 'override_category', 'override_reason', 'override_proposed_at', 'decided_by', 'decided_at', 'decision_note', 'is_override', 'version'],
+  repayments: ['id', 'trip_id', 'from_member_id', 'to_member_id', 'amount_minor', 'method', 'note', 'status', 'created_by', 'created_at', 'decided_by', 'decided_at', 'decision_note', 'confirmation_basis', 'version'],
+  repayment_reversals: ['id', 'trip_id', 'repayment_id', 'status', 'requested_by', 'requested_for', 'requested_at', 'reason', 'override_proposed_by', 'override_category', 'override_reason', 'override_proposed_at', 'decided_by', 'decided_at', 'decision_note', 'is_override', 'owner_applied', 'version'],
   repayment_events: ['id', 'repayment_id', 'reversal_id', 'action', 'from_status', 'to_status', 'actor_member_id', 'represented_member_id', 'reason', 'acted_at'],
 };
 
@@ -60,7 +62,7 @@ const isAdmin = (m: Member | undefined) => !!m && m.role === 'admin';
 
 /** Confirmed, unreversed repayments move balances; nothing else does. */
 export function ledgerNets(ctx: Pick<Ctx, 'state' | 'trip' | 'members' | 'expenses'>): Map<string, { paid: number; share: number; sent: number; received: number; net: number }> {
-  const live = ctx.expenses.filter((e) => e.tripId === ctx.trip.id && !e.deleted_at);
+  const live = ctx.expenses.filter((e) => e.tripId === ctx.trip.id && !e.deleted_at && e.scope !== 'personal'); // private expenses never enter a shared balance
   const ledger = live.map((e) => ({ id: e.id, payers: e.payers.map((p: any) => ({ memberId: p.member_id, paidMinor: p.paid_minor })), splits: e.splits.map((p: any) => ({ memberId: p.member_id, shareMinor: p.share_minor })) }));
   const result = computeBalances(ctx.members.map((m) => m.id), ledger, []);
   const out = new Map<string, { paid: number; share: number; sent: number; received: number; net: number }>();
@@ -174,6 +176,52 @@ export function repaymentRpc(
     return { right: 'not_allowed', represented: me.id };
   };
   const mutate = (r: Record<string, any>) => { r.version += 1; };
+
+  // ---- owner attestation (migration #16): the same rules as the database, evaluated at call time
+  const accountHolders = members.filter((m) => m.status === 'active' && m.user_id !== null).length;
+  const attestEligible = isAdmin(me) && accountHolders === 1 && !state.collaborated.has(t.id) && !archived;
+  if (fn === 'create_attested_repayment') {
+    if (!isAdmin(me)) return err('not_admin');
+    if (archived) return err('trip_archived');
+    if (!attestEligible) return err('attestation_not_available');
+    const from = active(body.p_from_member_id);
+    const to = active(body.p_to_member_id);
+    const note = body.p_note === null || body.p_note === undefined ? null : String(body.p_note).trim();
+    const existing = state.repayments.find((r) => r.id === body.p_repayment_id);
+    if (existing) {
+      const same = existing.trip_id === t.id && existing.confirmation_basis === 'owner_attested' && existing.from_member_id === body.p_from_member_id && existing.to_member_id === body.p_to_member_id && existing.amount_minor === body.p_amount_minor && existing.method === body.p_method && (existing.note ?? null) === (note === '' ? null : note) && existing.created_by === me.id;
+      return same ? ok([{ repayment_id: existing.id, version: existing.version, status: existing.status, created: false }]) : err('repayment_id_taken');
+    }
+    if (!from || !to || from.id === to.id || !Number.isInteger(body.p_amount_minor) || body.p_amount_minor < 1 || !['upi', 'cash', 'bank', 'other'].includes(body.p_method)) return err(!from || !to ? 'member_not_active' : 'invalid_repayment');
+    const cap = capacity(from.id, to.id, null);
+    if (body.p_amount_minor > cap.max) return exceeds(cap.max);
+    const at = ctx.iso();
+    const row = { id: body.p_repayment_id, trip_id: t.id, from_member_id: from.id, to_member_id: to.id, amount_minor: body.p_amount_minor, method: body.p_method, note: note === '' ? null : note, status: 'confirmed', created_by: me.id, created_at: at, decided_by: me.id, decided_at: at, decision_note: null, confirmation_basis: 'owner_attested', version: 2 };
+    state.repayments.push(row);
+    event('repayment.create', row.id, null, null, 'pending', from.id);
+    event('repayment.attest', row.id, null, 'pending', 'confirmed', to.id, 'owner_attested');
+    return ok([{ repayment_id: row.id, version: 2, status: 'confirmed', created: true }]);
+  }
+  if (fn === 'reverse_attested_repayment') {
+    if (!isAdmin(me)) return err('not_admin');
+    if (archived) return err('trip_archived');
+    if (!attestEligible) return err('attestation_not_available');
+    const r = state.repayments.find((x) => x.id === body.p_repayment_id && x.trip_id === t.id);
+    if (!r) return err('repayment_not_found');
+    const prior = state.reversals.find((v) => v.id === body.p_reversal_id);
+    const reason = String(body.p_reason ?? '').trim();
+    if (prior) return prior.repayment_id === r.id && prior.owner_applied && prior.requested_by === me.id && prior.reason === reason ? ok([{ reversal_id: prior.id, version: prior.version, status: prior.status, created: false }]) : err('reversal_id_taken');
+    if (reason.length < 1 || reason.length > 200) return err('reversal_reason_required');
+    if (r.status !== 'confirmed' || r.confirmation_basis !== 'owner_attested') return err('repayment_not_confirmed');
+    if (reversalsOf(r.id).some((v) => v.status === 'applied')) return err('reversal_already_applied');
+    if (reversalsOf(r.id).some(open)) return err('reversal_already_open');
+    const at = ctx.iso();
+    const v = { id: body.p_reversal_id, trip_id: t.id, repayment_id: r.id, status: 'applied', requested_by: me.id, requested_for: r.from_member_id, requested_at: at, reason, override_proposed_by: null, override_category: null, override_reason: null, override_proposed_at: null, decided_by: me.id, decided_at: at, decision_note: null, is_override: false, owner_applied: true, version: 2 };
+    state.reversals.push(v);
+    state.events.push({ id: ++state.eventSeq, trip_id: t.id, repayment_id: r.id, reversal_id: v.id, action: 'reversal.request', from_status: null, to_status: 'requested', actor_member_id: me.id, represented_member_id: r.from_member_id, reason, acted_at: at });
+    state.events.push({ id: ++state.eventSeq, trip_id: t.id, repayment_id: r.id, reversal_id: v.id, action: 'reversal.owner_apply', from_status: 'requested', to_status: 'applied', actor_member_id: me.id, represented_member_id: r.from_member_id, reason: 'owner_attested', acted_at: at });
+    return ok([{ reversal_id: v.id, version: 2, status: 'applied', created: true }]);
+  }
 
   if (fn === 'create_repayment') {
     if (archived) return err('trip_archived');

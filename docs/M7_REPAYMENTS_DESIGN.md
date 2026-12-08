@@ -595,7 +595,7 @@ Each entry gives the question and recommendation exactly as written in revision 
 
 ## 20. Consistency review (revision 4)
 
-Checked across `M7_REPAYMENTS_DESIGN.md`, `ARCHITECTURE_DECISIONS_LOG.md`, `DEVELOPMENT_PROGRESS.md`, `DATABASE_SCHEMA.md`, `API_DESIGN.md` and `SECURITY_ARCHITECTURE.md`.
+Checked across `M7_REPAYMENTS_DESIGN.md`, `ARCHITECTURE_DECISIONS_LOG.md`, the private development notes, `DATABASE_SCHEMA.md`, `API_DESIGN.md` and `SECURITY_ARCHITECTURE.md`.
 
 ### 20.1 Problems found and fixed in this revision
 
@@ -652,7 +652,7 @@ Checked across `M7_REPAYMENTS_DESIGN.md`, `ARCHITECTURE_DECISIONS_LOG.md`, `DEVE
 
 - `docs/M7_REPAYMENTS_DESIGN.md` (this file): sections 3.3, 3.4, 4, 5.2, 7, 14.2 to 14.5, 14.7, 20.3 to 20.5.
 - `docs/ARCHITECTURE_DECISIONS_LOG.md` (ADR-066 wording and the open item).
-- `docs/DEVELOPMENT_PROGRESS.md` (M7 status and implementation checks).
+- the private development notes (M7 status and implementation checks).
 - `docs/API_DESIGN.md` and `docs/SECURITY_ARCHITECTURE.md` (override eligibility re-evaluation).
 
 Nothing else changed. No code, tests, migrations, database functions or live Supabase changes. No commits or pushes. Checkpoint 2 has not started.

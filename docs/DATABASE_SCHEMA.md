@@ -632,3 +632,30 @@ trip_member_balances(p_trip_id) -> (member_id, paid_minor, share_minor, net_mino
 
 ## Migration #13 (written and tested locally; NOT applied live until approved): `20261201000000_guest_proxy_side_conflict.sql`
 Adds the internal function `public.repayment_proxy_side_conflict(repayment, caller, for)` (no grants) and re-creates `repayment_reversals_guard()` with two extra checks so an admin who already acted as a proxy for one party of a repayment cannot represent the opposite party when requesting or answering a correction (ADR-070). No table, column, policy or public function changes. Note: the profile-photo proposal reserved #13; photos now take a later number.
+
+
+---
+
+## M8 migrations #14 to #17 (written and tested locally; APPLIED LIVE by the owner, user-reported 2026-12-07; automated live verification NOT run)
+
+| # | File | Adds |
+|---|---|---|
+| 14 | `20261201100000_expense_date_window.sql` | `expense_date_in_window(date, start, end)` (365 days before to 180 days after); the window check in `expense_check_state`, `restore_expense` and `assert_expenses_within_dates` (ADR-072) |
+| 15 | `20261201200000_personal_expenses_and_budgets.sql` | `expenses.scope` accepts `personal`; `can_read_expense`; read policies on expenses, payers, shares and history; `expenses_scope_guard` and a deferred personal-shape check; shared-only `member_expense_net_minor` and `trip_member_balances`; `create_personal_expense`; tables `trip_category_budgets` and `trip_member_budgets` (row-level security) with `set_category_budget` and `set_my_budget` (ADR-074) |
+| 16 | `20261201300000_owner_attested_repayments.sql` | `repayments.confirmation_basis`; `repayment_reversals.owner_applied`; events `repayment.attest` and `reversal.owner_apply`; table `trip_collaboration` (trigger-written, permanent, backfilled); `repayment_owner_attest_eligible`; `create_attested_repayment`; `reverse_attested_repayment`; the repayment and reversal guards re-created (ADR-073) |
+| 17 | `20261201400000_profile_photos.sql` | bucket `avatars`; four Storage policies; `shares_active_trip_with`; `profiles_avatar_path_own_folder`; `list_trip_member_avatars` (ADR-075) |
+
+Final review additions to #15 (section 11 of the file): `expense_check_state` gains the internal argument `p_keep_date boolean default false` (the five-argument form is dropped, so one overload exists; not executable by `anon` or `authenticated`); `update_expense`, `delete_expense` and `restore_expense` are re-created with a lookup restricted to shared expenses and the caller's own personal ones (no existence oracle) and, for an unchanged date on an existing personal expense, no window re-check.
+
+Section 12 of #15 re-creates `create_expense`: scope-aware idempotency (a retry matches only a shared expense) and the 2,000-expense limit counts shared expenses plus the caller's own personal ones. #17 gains a guard that stops it if another permissive Storage policy could expose the bucket.
+
+Migration #13 (`guest_proxy_side_conflict`) is applied live and verified.
+
+## Migration #18 (M8.1; written and tested locally; APPLIED LIVE by the owner, user-reported 2026-12-07, enforcement still OFF): `20261202100000_legal_acceptance.sql`
+
+Tables: `legal_documents(kind terms|privacy, version, is_current)` (readable by anyone); `legal_acceptances(user_id, kind, version, accepted_at, source signup|gate)` (own rows readable, no direct writes); `legal_config(enforce)` (no API access). Functions: `legal_status()`, `accept_legal(terms_version, privacy_version, source)`; internal `legal_accepted(uuid)`, `legal_enforcement_check()`, `require_legal_acceptance()` and `require_legal_acceptance_on_edit()`. Batch 1 removed the adult kind and the optional-consent table and function (never applied live). The seeded versions are DRAFT placeholders. Triggers `require_legal_acceptance` (BEFORE INSERT) on trips, expenses, repayments, trip_invites, trip_join_requests and trip_members are inert while `enforce` is false or when there is no signed-in caller. Batch 1 added BEFORE UPDATE triggers on trips and expenses so an edit cannot get round the rule; deleting an expense and archiving a trip stay open, as do reading, the own profile, legal_status, accept_legal and sign-out. SHA-256 of the file after Batch 1: `83bc1ca1be5498fea69bb95cd106082338e753fb1c7329a7e79e198e3ced4e18`. Account deletion would need a migration at the next free number (#20 or later; not created, deferred; earlier text called it "#19", but #19 is trip_cover, see below and the dated note in `ACCOUNT_DELETION_ARCHITECTURE.md`); no deletion exists.
+
+## Migration #19 (trip cover; APPLIED LIVE by the owner, user-reported 2026-12-07): `20261203100000_trip_cover.sql`
+
+SHA-256: `92940d4d3468e3e041b8c60e26a31250cd79bc13f3d82ee20e2f3438aedf0c51` (verified against the working tree 2026-12-07 and independently by the owner's reviewer). Adds `trip_cover_catalogue(key text primary key)` (39 keys = the slugs in `apps/app/assets/photos/credits.json`; format check; RLS with a select policy `trip_cover_catalogue_read` for `authenticated`; no write grants) and `trips.cover_key text references trip_cover_catalogue(key) on update cascade on delete set null` (NULL = automatic). `create_trip` gains `p_cover_key`; `update_trip` gains `p_cover_key` and `p_cover_set boolean default false` (false leaves the cover unchanged, true sets it, null with true clears it to automatic). Both are dropped and recreated (one overload each: `create_trip(text,text,date,date,text,bigint,text,text)` and `update_trip(uuid,int,text,text,date,date,text,bigint,text,boolean)`), still `security definer`, empty `search_path`, admin-only, version-checked, grants to `authenticated` only. Unknown key: `invalid_cover`. ADR-085. Status of verification: trip-cover selection checked manually by the owner; automated live checks NOT run (the private development notes).
+

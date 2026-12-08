@@ -1,6 +1,6 @@
 # M8 architecture: owner attestation, pre-trip and post-trip expenses, and the consolidated decisions
 
-Status: **DESIGN. M8 implementation has NOT started and will not start until M7 is closed.** Decisions D1 to D10 in `ROADMAP_AND_M8_PROPOSAL.md` are approved by the owner (D1 subject to the safeguards below; D6 approves `expo-image-picker` and `expo-image-manipulator`; D7 requires that an incomplete count is never shown as authoritative). Section 6 lists the few consequential questions that remain, together.
+Status: **IMPLEMENTED LOCALLY (not applied to live Supabase, not committed). See the private development notes for the review, application order and live checks.** The design below is kept as approved; where the build differs, the difference is listed here: (1) the permanent collaborative marker is the table `trip_collaboration`, not a `trips.collaborative_since` column (a column bumped the trip version on every join); (2) the in-trip action count on Home is a client sum with the approved failure behaviour; (3) migration numbers are #14 expense dates, #15 personal expenses and budgets, #16 owner attestation, #17 profile photos; (4) the expense-date decision is ADR-072 (ADR-071 is the navigation note). Decisions D1 to D10 in the private development notes are approved by the owner (D1 subject to the safeguards below; D6 approves `expo-image-picker` and `expo-image-manipulator`; D7 requires that an incomplete count is never shown as authoritative). Section 6 lists the few consequential questions that remain, together.
 
 ## 1. How trips are classified (derived in the app; no stored "mode")
 
@@ -21,7 +21,7 @@ A **third way to settle**, never "confirmed by the other person". A repayment is
 
 ### 2.2 Eligibility (all evaluated by the database, under the trip row lock, at attestation time)
 1. The caller is an active admin and the **only** active account holder; every other active member is a guest.
-2. `trips.collaborative_since is null` (section 2.4).
+2. no row in `trip_collaboration` (section 2.4).
 3. The trip is not archived.
 4. Both parties are active members of the trip (owner and guest, or two guests; there is no independent party who could confirm).
 5. Normal authoritative capacity: `repayment_capacity` including reservations, same message and maximum as today. The balance invariants, the deferred Rule I-1 check and the zero-sum check run exactly as for a confirmation, in the same transaction.
@@ -32,7 +32,7 @@ A **third way to settle**, never "confirmed by the other person". A repayment is
 - Events: `repayment.create` then `repayment.attest` (actor = owner, represented = the guest party or parties, the owner as an explicit reason code `owner_attested`). Append-only as today.
 
 ### 2.4 When the trip stops being owner-managed (the irreversible marker)
-- New column `trips.collaborative_since timestamptz null`, **set once, never cleared**, by a trigger on `trip_members` (insert, or update of `user_id` or `status`) when a second account-holding member exists. It covers every path: invitation accept, join approval, guest claim, admin add.
+- A row in the new table `trip_collaboration`, **created once, never changed or removed**, by a trigger on `trip_members` (insert, or update of `user_id` or `status`) when a second account-holding member exists. It covers every path: invitation accept, join approval, guest claim, admin add.
 - **Migration backfill:** mark every trip that has ever had two distinct account holders (former members stay in `trip_members`, so the history is available).
 - Consequences: removing the other account holders later does **not** restore attestation; a **guest claim never converts** an attested payment into an independently confirmed one (the basis column is untouched); the claimed person simply sees the label and can ask for a correction through the normal flow.
 - **Races:** attestation, invitation accept, join approval and claim all take the trip row lock (`select ... for update`) first, in the existing lock order. Whichever commits first wins: an attestation that wins stays recorded and labelled forever; a join that wins sets the marker before the attestation can read it, so the attestation is refused with `attestation_not_available`. Covered by database tests (sequential, with the marker set between steps) and by a live two-session script like the M7 races.
@@ -69,7 +69,7 @@ Expenses must have `spent_on` inside the trip's dates (checked in create, update
 - **Category budgets:** admin-managed, visible to members, compared with shared spending only. **Personal budget:** private. Budgets are planning values and never enter balances.
 - **My spending (D5):** personal expenses + my allocated share of shared expenses; repayments excluded; no double counting.
 - **Dashboard (D7):** three light sections (Now, Waiting for you, Coming up). The action count is a client aggregation over my trips. **If any trip's query fails, the count is shown as unavailable ("could not load for N trips", with retry), never as a smaller authoritative number.**
-- **Profile photos (D6):** `PROFILE_PHOTO_PROPOSAL.md` as written. Dependencies: `expo-image-picker` and `expo-image-manipulator`, installed with `npx expo install` so versions match the installed Expo SDK, then the lock file regenerated and verified with a clean `npm ci` (as done in `6aa83b6`) before any commit. Private bucket, owner-only path check, signed URLs, 256-pixel JPEG re-encode.
+- **Profile photos (D6):** the private development notes as written. Dependencies: `expo-image-picker` and `expo-image-manipulator`, installed with `npx expo install` so versions match the installed Expo SDK, then the lock file regenerated and verified with a clean `npm ci` (as done in `6aa83b6`) before any commit. Private bucket, owner-only path check, signed URLs, 256-pixel JPEG re-encode.
 - **Navigation:** five-item bottom navigation unchanged; inside a trip, an area switcher (Finances, People now; Itinerary and Essentials later); solo trips hide Balances and Repayments; admin tools grouped under People.
 
 ## 5. Migrations for M8 (all forward-only, applied by you after review)
@@ -78,7 +78,7 @@ Expenses must have `spent_on` inside the trip's dates (checked in create, update
 | #13 | guest proxy side conflict (written, tested, **already approved for application**) | M7 close-out |
 | #14 | expense date window (ADR-072) | financial date rule |
 | #15 | personal expenses, personal and category budgets (visibility, RLS, balance and read filters) | privacy |
-| #16 | owner attestation (`confirmation_basis`, `collaborative_since` and its trigger and backfill, the two functions, guards, events) | financial integrity |
+| #16 | owner attestation (`confirmation_basis`, the `trip_collaboration` marker table with its trigger and backfill, the two functions, guards, events) | financial integrity |
 | #17 | avatars bucket and policies, `avatar_path` check | storage security |
 
 ## 6. Remaining consequential decisions (answer together)
@@ -91,6 +91,9 @@ Expenses must have `spent_on` inside the trip's dates (checked in create, update
 | D15 | The "collaborative" marker is permanent, including backfill from membership history | Approve |
 
 If you approve D11 to D15 together with the rest, M8 can be implemented as one batch after M7 closes. No other open architecture questions remain.
+
+## 6a. Final review additions (local)
+Private-expense existence oracle removed; private expenses outside the window after a trip-date change stay accessible and counted (ADR-074a); a genuine-concurrency live script for attestation versus join, claim and undo (`scripts/live-m8-attestation.ts`, see the private development notes) is prepared and not run.
 
 ## 7. Implementation order and testing (unchanged from the proposal, with these additions)
 Core and derived logic first (classification, spending summary, budget maths, date sections), then migrations #14 to #17 with database tests after each, services, UI by area, one fake-backend browser pass with the new scenarios, one broad regression at the end, live scripts for the attestation race and the date window run by you, and a native pass. Documentation (architecture log, schema, API, security, progress) is updated in the same changes.

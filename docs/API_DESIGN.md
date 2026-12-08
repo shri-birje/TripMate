@@ -274,3 +274,25 @@ Each request logs: request id, user id, method, path, status, duration, error co
 - All SQL uses parameters; no string-built queries.
 
 > **M7 (ADR-066, built and tested locally in migration #12, which has since been applied to live Supabase and verified, Checkpoint 2):** repayments are database functions, not HTTP endpoints, all `authenticated` only with `auth.uid()`: `create_repayment`, `confirm_repayment`, `reject_repayment`, `cancel_repayment`, `request_reversal`, `respond_reversal`, `withdraw_reversal`, `remind_reversal` (requester or R4a proxy only), `propose_override` (executable category: `counterparty_unresponsive` only), `decide_override`. Each reversal call takes the represented participant (`requested_for` for a request; the counterparty side is derived). Expected versions guard every change of an existing row. Reads come through RLS from `repayments`, `repayment_reversals` (with `requested_by`, `requested_for`) and `repayment_events` (with `actor_member_id`, `represented_member_id`). `trip_member_balances` gains `sent_minor` and `received_minor`. See `M7_REPAYMENTS_DESIGN.md` sections 4, 7, 11 and 14.
+
+
+---
+
+## M8 database functions (callable by signed-in users; all are SECURITY DEFINER with a pinned search path; none callable anonymously)
+| Function | Purpose | Notes |
+|---|---|---|
+| `create_personal_expense(trip, id, title, amount_minor, spent_on, category_key, notes)` | a private expense of the caller | idempotent on the id; archived refused; only the creator can later change it |
+| `set_category_budget(trip, category_key, amount_minor)` | admin sets or clears (null or 0) a category budget | admin only; archived refused |
+| `set_my_budget(trip, amount_minor)` | the caller's private budget | readable only by the caller |
+| `create_attested_repayment(trip, id, from, to, amount_minor, method, note)` | the owner records and attests a settlement | one transaction; eligibility under the trip lock; returns version 2, status confirmed; idempotent |
+| `reverse_attested_repayment(trip, repayment, reversal_id, reason)` | the owner undoes an owner-attested payment | only while eligible; original kept and labelled |
+| `list_trip_member_avatars(trip)` | photo paths of the trip's active members | active members only |
+| `can_read_expense(id)`, `shares_active_trip_with(user)` | policy helpers | return true or false for the caller only |
+
+Reads added for the app: `trip_collaboration`, `trip_category_budgets`, `trip_member_budgets` (own row only); `expenses.scope`, `repayments.confirmation_basis` and `repayment_reversals.owner_applied` are now in the existing column lists. Error codes added: `attestation_not_available`, `scope_immutable`, `personal_expense_shape`, `invalid_budget`, `collaborative_marker_permanent`.
+
+**Final review note (M8):** `update_expense`, `delete_expense` and `restore_expense` answer a personal expense of another person exactly like an unknown id (`expense_not_found`). `expense_check_state` is internal (not callable by clients). The in-app trip total (`expenseTotals`) counts shared expenses only.
+
+## M8.1 database functions (signed-in only; SECURITY DEFINER; pinned search path)
+
+`legal_status()` returns kind, current_version and accepted for the caller. `accept_legal(p_terms_version, p_privacy_version, p_source)` records acceptance of the CURRENT versions for auth.uid() only; errors: not_signed_in, stale_legal_version, invalid_source. (Batch 1 removed the adult confirmation and `set_optional_consent`.) A refused create or edit of a trip or expense returns `legal_acceptance_required` (SQLSTATE 42501). Reads: `legal_documents` (current versions, also before sign-in). Account-wide Insights and the data download add NO new endpoint: they re-read each trip through the existing checked reads (per trip: people, 3 paged expense reads, repayments, and the caller's own budget for the download).

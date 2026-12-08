@@ -330,3 +330,13 @@ If something fails, do not edit the migration: tell me which query gave a differ
 | Confirmation link opens a broken page | Step 5 not done, or the link was opened on a different address than `http://localhost:8081`. |
 | `verify:supabase` says it cannot reach Supabase | Check internet and the URL in `.env`. |
 | You edited `.env` but nothing changed | Settings are read when the app starts. Stop it (Ctrl+C) and start it again. |
+
+
+---
+
+## M8 setup (#14 to #17 APPLIED LIVE by the owner, user-reported 2026-12-07; see the private development notes)
+Apply migrations #14, #15, #16 and #17 in that order, one at a time, each wrapped in `begin; … commit;` (the files contain no transaction statements of their own), verifying with the queries in the private development notes before the next. #17 uses Supabase Storage (the `storage` schema must exist; it does on every Supabase project). No new secret, key or environment variable is needed. The app adds two Expo packages (`expo-image-picker`, `expo-image-manipulator`); install with `npm ci` from the committed lock file. Check the current Storage and bandwidth quotas of the free plan before the closed beta.
+
+## M8.1 setup (#18 and #19 APPLIED LIVE by the owner, user-reported 2026-12-07; Google setup still pending)
+
+Order: #14, #15, #16, #17, then #18 (enforcement OFF). Take a backup first (the private development notes, verified against Supabase CLI 3.5.0). Google provider: see the private development notes and plan section 4. Redirect URLs: your web origin followed by `/**`, `http://localhost:8081/**`, and `tripmate://**`.

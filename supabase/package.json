@@ -5,7 +5,7 @@
   "type": "module",
   "description": "TripMate database migrations and their tests",
   "scripts": {
-    "test": "vitest run"
+    "test": "vitest run --maxWorkers=3"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.16"

@@ -223,7 +223,7 @@ describe('ADR-043 (b) and the archive: an archived trip is read-only for money',
     await setArchived(s.trip, true);
     expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'T', 'S', '2026-12-27', '2026-12-28')`, [s.trip]))).toBe('trip_archived');
     await admin();
-    await expect(db.query(`update public.trips set end_date = '2026-12-29' where id = $1`, [s.trip])).rejects.toThrow(/expenses_outside_dates/);
+    await expect(db.query(`update public.trips set start_date = '2028-01-01', end_date = '2028-01-02' where id = $1`, [s.trip])).rejects.toThrow(/expenses_outside_dates/);
     await db.query(`update public.trips set end_date = '2027-01-02' where id = $1`, [s.trip]); // widening is fine
   });
 

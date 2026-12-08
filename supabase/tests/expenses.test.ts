@@ -276,8 +276,8 @@ describe('create_expense: input rules', () => {
     await bad({ method: 'percentage' }, 'invalid_expense');
     await bad({ method: 'exact' }, 'invalid_expense');
     await bad({ method: 'shares' }, 'invalid_expense');
-    await bad({ spentOn: '2026-12-26' }, 'outside_trip_dates');
-    await bad({ spentOn: '2026-12-31' }, 'outside_trip_dates');
+    await bad({ spentOn: '2025-12-26' }, 'outside_trip_dates'); // 366 days before the start (ADR-072 window)
+    await bad({ spentOn: '2027-06-29' }, 'outside_trip_dates'); // 181 days after the end
     await bad({ participants: [] }, 'invalid_expense');
     await bad({ participants: [s.a, s.a] }, 'invalid_expense');
     await bad({ category: 'no_such_category' }, 'category_not_found');
@@ -518,7 +518,7 @@ describe('update_expense, delete_expense, restore_expense', () => {
     await create(asha, s.trip, id, equalAll(s, 900, { spentOn: '2026-12-30' }));
     await del(asha, s.trip, id, 1);
     // narrowing the trip is allowed because the expense is deleted (only non-deleted expenses count)
-    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'Somewhere trip', 'Somewhere', '2026-12-27', '2026-12-28')`, [s.trip]))).toBe('ok');
+    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'Somewhere trip', 'Somewhere', '2028-01-01', '2028-01-02')`, [s.trip]))).toBe('ok');
     expect(await outcome(restore(asha, s.trip, id, 2))).toBe('outside_trip_dates');
     expect((await expenseRow(id))!.deleted_at).not.toBeNull();
     expect(await outcome(q(asha, `select * from public.update_trip($1, 2, 'Somewhere trip', 'Somewhere', '2026-12-27', '2026-12-30')`, [s.trip]))).toBe('ok'); // widen again
@@ -529,7 +529,7 @@ describe('update_expense, delete_expense, restore_expense', () => {
     const s = await setup('Edit refused');
     const id = newId();
     await create(asha, s.trip, id, equalAll(s, 900));
-    expect(await outcome(update(asha, s.trip, id, 1, equalAll(s, 900, { spentOn: '2027-01-02' })))).toBe('outside_trip_dates');
+    expect(await outcome(update(asha, s.trip, id, 1, equalAll(s, 900, { spentOn: '2027-07-01' })))).toBe('outside_trip_dates');
     expect(await outcome(update(asha, s.trip, id, 1, equalAll(s, 900, { category: 'zzz' })))).toBe('category_not_found');
     expect(await outcome(update(asha, s.trip, id, 1, equalAll(s, 900, { method: 'exact' })))).toBe('invalid_expense');
     expect((await expenseRow(id))!.version).toBe(1);
@@ -577,9 +577,9 @@ describe('ADR-043: trip dates and expenses', () => {
   it('a date change that would strand a live expense is refused through update_trip, with the clear code, and nothing changes', async () => {
     const s = await setup('Dates');
     await create(asha, s.trip, newId(), equalAll(s, 900, { spentOn: '2026-12-29' }));
-    const r = await failure(q(asha, `select * from public.update_trip($1, 1, 'Trip', 'Somewhere', '2026-12-27', '2026-12-28')`, [s.trip]));
+    const r = await failure(q(asha, `select * from public.update_trip($1, 1, 'Trip', 'Somewhere', '2028-01-01', '2028-01-02')`, [s.trip]));
     expect(r.message).toContain('expenses_outside_dates');
-    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'Trip', 'Somewhere', '2026-12-30', '2026-12-31')`, [s.trip]))).toBe('expenses_outside_dates');
+    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'Trip', 'Somewhere', '2029-01-01', '2029-01-02')`, [s.trip]))).toBe('expenses_outside_dates');
     await admin();
     expect((await db.query<{ end_date: Date; version: number }>('select end_date, version from public.trips where id = $1', [s.trip])).rows[0]!.version).toBe(1);
     expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'Trip', 'Somewhere', '2026-12-28', '2026-12-30')`, [s.trip]))).toBe('ok'); // still covers 29 December
@@ -590,17 +590,17 @@ describe('ADR-043: trip dates and expenses', () => {
     const s = await setup('Dates deleted');
     const id = newId();
     await create(asha, s.trip, id, equalAll(s, 900, { spentOn: '2026-12-30' }));
-    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'Trip', 'Somewhere', '2026-12-27', '2026-12-29')`, [s.trip]))).toBe('expenses_outside_dates');
+    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'Trip', 'Somewhere', '2028-01-01', '2028-01-02')`, [s.trip]))).toBe('expenses_outside_dates');
     await del(asha, s.trip, id, 1);
-    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'Trip', 'Somewhere', '2026-12-27', '2026-12-29')`, [s.trip]))).toBe('ok');
+    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'Trip', 'Somewhere', '2028-01-01', '2028-01-02')`, [s.trip]))).toBe('ok');
   });
 
   it('the guard is a trigger: it holds for any change of the dates, including direct SQL by the owner; archiving and the budget are unaffected', async () => {
     const s = await setup('Dates trigger');
     await create(asha, s.trip, newId(), equalAll(s, 900, { spentOn: '2026-12-30' }));
     await admin();
-    await expect(db.query(`update public.trips set end_date = '2026-12-29' where id = $1`, [s.trip])).rejects.toThrow(/expenses_outside_dates/);
-    await expect(db.query(`update public.trips set start_date = '2026-12-31', end_date = '2027-01-02' where id = $1`, [s.trip])).rejects.toThrow(/expenses_outside_dates/);
+    await expect(db.query(`update public.trips set start_date = '2028-01-01', end_date = '2028-01-02' where id = $1`, [s.trip])).rejects.toThrow(/expenses_outside_dates/);
+    await expect(db.query(`update public.trips set start_date = '2029-01-01', end_date = '2029-01-03' where id = $1`, [s.trip])).rejects.toThrow(/expenses_outside_dates/);
     await db.query(`update public.trips set budget_minor = 5000 where id = $1`, [s.trip]);
     await archive(s.trip);
     await archive(s.trip, false);
@@ -891,7 +891,7 @@ describe('table rules (as the owner): ids, composite keys, sums', () => {
     await expect(ins('title, amount_minor, split_method', `' T ', 100, 'equal'`)).rejects.toThrow(/expenses_title_length/);
     await expect(ins('title, amount_minor, split_method', `'', 100, 'equal'`)).rejects.toThrow(/expenses_title_length/);
     await expect(ins('title, amount_minor, split_method', `'T', 100, 'weird'`)).rejects.toThrow(/expenses_split_method_values/);
-    await expect(ins('title, amount_minor, split_method, scope', `'T', 100, 'equal', 'personal'`)).rejects.toThrow(/expenses_scope_shared_only/);
+    await expect(ins('title, amount_minor, split_method, scope', `'T', 100, 'equal', 'weird'`)).rejects.toThrow(/expenses_scope_values/);
     await expect(ins('title, amount_minor, split_method, notes', `'T', 100, 'equal', ''`)).rejects.toThrow(/expenses_notes_length/);
     await expect(ins('title, amount_minor, split_method, deleted_at', `'T', 100, 'equal', now()`)).rejects.toThrow(/expenses_deleted_pair/);
   });
@@ -1176,11 +1176,12 @@ describe('races, simulated as "second caller after the first" in BOTH orders', (
   it('the trip\'s dates and a new expense, in both orders', async () => {
     const s = await setup('Race dates');
     // order 1: the date change lands first, a stale expense dated in the removed days is refused
-    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'T', 'S', '2026-12-27', '2026-12-28')`, [s.trip]))).toBe('ok');
+    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'T', 'S', '2028-01-01', '2028-01-02')`, [s.trip]))).toBe('ok');
     expect(await outcome(create(asha, s.trip, newId(), equalAll(s, 900, { spentOn: '2026-12-30' })))).toBe('outside_trip_dates');
     // order 2: the expense lands first, a stale date change that would strand it is refused
-    expect(await outcome(create(asha, s.trip, newId(), equalAll(s, 900, { spentOn: '2026-12-28' })))).toBe('ok');
-    expect(await outcome(q(asha, `select * from public.update_trip($1, 2, 'T', 'S', '2026-12-27', '2026-12-27')`, [s.trip]))).toBe('expenses_outside_dates');
+    const s2 = await setup('Race dates 2');
+    expect(await outcome(create(asha, s2.trip, newId(), equalAll(s2, 900, { spentOn: '2026-12-28' })))).toBe('ok');
+    expect(await outcome(q(asha, `select * from public.update_trip($1, 1, 'T', 'S', '2028-01-01', '2028-01-02')`, [s2.trip]))).toBe('expenses_outside_dates');
   });
 
   it('two people editing the same expense: the second one, still holding the old version, is told to reload', async () => {

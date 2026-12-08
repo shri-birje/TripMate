@@ -71,6 +71,8 @@ describe('migration', () => {
     await users.asAdmin();
     const trips = migrationFiles().find((f) => f.includes('trips_and_members'))!;
     await expect(db.exec(readMigration(trips))).resolves.toBeDefined();
+    // Re-running migration #2 re-creates its original 7-argument create_trip; the trip-cover migration (#19) replaced it, so drop the stale overload to keep calls unambiguous.
+    await db.exec('drop function public.create_trip(text, text, date, date, text, bigint, text)');
   });
 
   it('creates the indexes the app relies on', async () => {

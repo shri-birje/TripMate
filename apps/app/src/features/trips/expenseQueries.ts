@@ -3,6 +3,7 @@ import type { ExpenseCategory, ExpenseRevision, StoredExpense, TripBalanceLine }
 import {
   ExpenseError,
   createExpense,
+  createPersonalExpense,
   deleteExpense,
   getExpenseHistory,
   getTripBalances,
@@ -76,6 +77,7 @@ export function categoriesQueryOptions(client: ExpenseClient, userId: string | n
 
 export interface ExpenseMutations {
   create: MutationOptions<CreatedExpense, ExpenseError, CreateExpenseVars>;
+  createPersonal: MutationOptions<CreatedExpense, ExpenseError, CreateExpenseVars>;
   update: MutationOptions<ChangedExpense, ExpenseError, UpdateExpenseVars>;
   remove: MutationOptions<ChangedExpense, ExpenseError, ExpenseRef>;
   restore: MutationOptions<ChangedExpense, ExpenseError, ExpenseRef>;
@@ -91,6 +93,7 @@ export function expenseMutations(client: ExpenseClient, queryClient: QueryClient
     ]);
   return {
     create: { mutationFn: (v) => createExpense(client, { ...v, tripId }), onSettled: refresh },
+    createPersonal: { mutationFn: (v) => createPersonalExpense(client, { ...v, tripId }), onSettled: refresh },
     update: { mutationFn: (v) => updateExpense(client, { ...v, tripId }), onSettled: refresh },
     remove: { mutationFn: (v) => deleteExpense(client, { ...v, tripId }), onSettled: refresh },
     restore: { mutationFn: (v) => restoreExpense(client, { ...v, tripId }), onSettled: refresh },

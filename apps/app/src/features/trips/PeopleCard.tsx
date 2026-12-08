@@ -5,7 +5,8 @@ import { addState, formerMemberNote, leaveState, memberActions, myRole, validate
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
-import { Avatar } from '../../components/Avatar';
+import { AvatarImage } from '../../components/AvatarImage';
+import { useMemberAvatarPaths } from '../profile/avatarApi';
 import { Card } from '../../components/Card';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Icon } from '../../components/Icon';
@@ -40,6 +41,7 @@ interface Props {
 export function PeopleCard({ details, userId, reload, onLeft }: Props) {
   const { colors } = useTheme();
   const { trip, members, formerMembers, creatorName } = details;
+  const photos = useMemberAvatarPaths(trip.id);
   const archived = trip.status === 'archived';
   const role = myRole(details, userId);
   const creatorIsMe = userId !== null && members.some((m) => m.userId === userId && m.userId === trip.createdBy);
@@ -252,15 +254,15 @@ export function PeopleCard({ details, userId, reload, onLeft }: Props) {
         </View>
       )}
 
-      <View style={{ gap: spacing.sm }} testID="trip-people">
+      <View style={{ gap: 0 }} testID="trip-people">
         {members.map((m) => {
           const actions = memberActions(details, userId, m);
           const open = openMenu === m.id;
           const editing = renaming?.id === m.id;
           return (
-            <View key={m.id} style={{ gap: spacing.xs, padding: spacing.sm + 2, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
+            <View key={m.id} style={{ gap: spacing.xs, paddingVertical: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border }}>
               <View testID={`member-${m.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2 }}>
-                <Avatar name={m.displayName} size={40} />
+                <AvatarImage name={m.displayName} path={photos.data?.get(m.id) ?? null} size={40} />
                 <View style={{ flex: 1, gap: 4 }}>
                   <AppText style={{ fontWeight: '700' }} testID={`member-name-${m.id}`}>
                     {m.displayName}
@@ -291,17 +293,17 @@ export function PeopleCard({ details, userId, reload, onLeft }: Props) {
               </View>
 
               {open && actions.any && !editing && (
-                <View style={{ gap: spacing.xs }} testID={`member-actions-${m.id}`}>
-                  {actions.canMakeAdmin && <Button testID={`member-make-admin-${m.id}`} label="Make admin" variant="secondary" disabled={busy} onPress={() => openDialog({ kind: 'make_admin', member: m })} />}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, paddingLeft: 40 + spacing.sm + 2 }} testID={`member-actions-${m.id}`}>
+                  {actions.canMakeAdmin && <Button testID={`member-make-admin-${m.id}`} size="sm" label="Make admin" variant="secondary" disabled={busy} onPress={() => openDialog({ kind: 'make_admin', member: m })} />}
                   {actions.canRemoveAdminRights && (
-                    <Button testID={`member-remove-admin-${m.id}`} label="Remove admin rights" variant="secondary" disabled={busy} onPress={() => openDialog({ kind: 'remove_admin', member: m })} />
+                    <Button testID={`member-remove-admin-${m.id}`} size="sm" label="Remove admin rights" variant="secondary" disabled={busy} onPress={() => openDialog({ kind: 'remove_admin', member: m })} />
                   )}
                   {actions.canRename && (
-                    <Button testID={`member-rename-${m.id}`} label="Rename" variant="secondary" disabled={busy} onPress={() => setRenaming({ id: m.id, text: m.displayName, error: null })} />
+                    <Button testID={`member-rename-${m.id}`} size="sm" label="Rename" variant="secondary" disabled={busy} onPress={() => setRenaming({ id: m.id, text: m.displayName, error: null })} />
                   )}
                   {actions.canInviteToClaim && (
                     <Button
-                      testID={`member-invite-${m.id}`}
+                      testID={`member-invite-${m.id}`} size="sm"
                       label="Invite to claim this spot"
                       variant="secondary"
                       disabled={busy}
@@ -311,13 +313,13 @@ export function PeopleCard({ details, userId, reload, onLeft }: Props) {
                       }}
                     />
                   )}
-                  {actions.canRemove && <Button testID={`member-remove-${m.id}`} label="Remove from trip" variant="secondary" disabled={busy} onPress={() => openDialog({ kind: 'remove', member: m })} />}
+                  {actions.canRemove && <Button testID={`member-remove-${m.id}`} size="sm" label="Remove from trip" variant="secondary" disabled={busy} onPress={() => openDialog({ kind: 'remove', member: m })} />}
                 </View>
               )}
 
               {editing && renaming && (
                 <SurfaceContext.Provider value="page">
-                <View style={{ gap: spacing.xs, padding: spacing.sm, borderRadius: radius.md, backgroundColor: colors.background }}>
+                <View style={{ gap: spacing.xs, paddingLeft: spacing.sm, borderLeftWidth: 2, borderLeftColor: colors.primaryText }}>
                   <TextField
                     testID={`rename-input-${m.id}`}
                     label={`New name for ${m.displayName}`}
@@ -389,7 +391,7 @@ export function PeopleCard({ details, userId, reload, onLeft }: Props) {
       )}
 
       {formerMembers.length > 0 && (
-        <View style={{ gap: spacing.xs }} testID="section-former">
+        <View style={{ gap: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.md }} testID="section-former">
           <Pressable
             testID="former-toggle"
             onPress={() => setShowFormer((v) => !v)}
@@ -408,7 +410,7 @@ export function PeopleCard({ details, userId, reload, onLeft }: Props) {
                 They no longer have access. Anything they paid or owe stays in the trip&apos;s history.
               </AppText>
               {formerMembers.map((m) => (
-                <View key={m.id} testID={`former-${m.id}`} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm }}>
+                <View key={m.id} testID={`former-${m.id}`} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border }}>
                   <AppText tone="secondary">{m.displayName}</AppText>
                   {m.isGuest && <Tag label="Guest" color={colors.textSecondaryOnSurface} />}
                   <AppText variant="small" tone="secondary" testID={`former-note-${m.id}`}>
@@ -438,7 +440,7 @@ export function PeopleCard({ details, userId, reload, onLeft }: Props) {
 function Tag({ label, color }: { label: string; color: string }) {
   const { colors } = useTheme();
   return (
-    <View style={{ backgroundColor: colors.surface, borderRadius: 999, paddingHorizontal: spacing.sm + 2, paddingVertical: 2 }}>
+    <View style={{ backgroundColor: colors.surface2, borderRadius: 999, paddingHorizontal: spacing.sm + 2, paddingVertical: 2 }}>
       <AppText variant="small" style={{ color, fontWeight: '700' }}>
         {label}
       </AppText>
@@ -450,9 +452,8 @@ function Tag({ label, color }: { label: string; color: string }) {
 function Section({ title, children, testID }: { title: string; children: React.ReactNode; testID?: string }) {
   const { colors } = useTheme();
   return (
-    <View testID={testID} style={{ gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.background }}>
-      {/* the block sits on the page colour, so inputs (which take the lighter tonal fill on the page) stay visible inside it */}
-      <SurfaceContext.Provider value="page">
+    <View testID={testID} style={{ gap: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.md }}>
+      <SurfaceContext.Provider value="surface">
       <AppText variant="heading" style={{ fontSize: 17, lineHeight: 23 }}>
         {title}
       </AppText>

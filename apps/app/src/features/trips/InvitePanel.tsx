@@ -8,7 +8,7 @@ import { Button } from '../../components/Button';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { SegmentedControl } from '../../components/SegmentedControl';
 import { useTheme } from '../../theme/ThemeProvider';
-import { radius, spacing } from '../../theme/tokens';
+import { spacing } from '../../theme/tokens';
 import { useCopyGeneralLink, useCreateInvite, useRevokeInvite, useTripInvites } from './tripInviteApi';
 import { TripInviteError } from './tripInviteService';
 
@@ -200,16 +200,16 @@ export function InvitePanel({ details, userId, claimFor, onClaimDone }: Props) {
   const cancellingGeneral = cancelling !== null && cancelling.invite.claimName === null;
 
   return (
-    <View style={{ gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.surface2 }} testID="invite-section">
+    <View style={{ gap: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.md }} testID="invite-section">
       <AppText variant="heading">Invite people</AppText>
       <AppText variant="small" tone="secondary" testID="invite-approval-note">
         Anyone with the invitation link can ask to join. Nobody joins until an admin approves their request.
       </AppText>
 
       {general && generalLive && (
-        <View style={{ gap: spacing.sm, padding: spacing.md, borderRadius: 12, borderLeftWidth: 4, borderLeftColor: colors.primary, backgroundColor: colors.surface }} testID="invite-general">
+        <View style={{ gap: spacing.sm, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border }} testID="invite-general">
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-            <View style={{ backgroundColor: colors.surface, borderRadius: 999, paddingHorizontal: spacing.sm + 2, paddingVertical: 2 }}>
+            <View style={{ backgroundColor: colors.surface2, borderRadius: 999, paddingHorizontal: spacing.sm + 2, paddingVertical: 2 }}>
               <AppText variant="small" tone="ok" style={{ fontWeight: '700' }} testID="invite-status">
                 Active
               </AppText>
@@ -342,7 +342,7 @@ export function InvitePanel({ details, userId, claimFor, onClaimDone }: Props) {
       )}
 
       {created && link && (
-        <View style={{ gap: spacing.sm, padding: spacing.md, borderRadius: 12, borderLeftWidth: 4, borderLeftColor: colors.primary, backgroundColor: colors.surface2 }} testID="invite-created">
+        <View style={{ gap: spacing.sm, paddingLeft: spacing.sm, borderLeftWidth: 2, borderLeftColor: colors.primaryText }} testID="invite-created">
           <AppText variant="small" tone="brand" style={{ fontWeight: '600' }} testID="invite-once-warning">
             {claimFor
               ? `This link is shown only once. Copy it now and send it only to ${claimFor.displayName}.`

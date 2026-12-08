@@ -35,13 +35,13 @@ export function Screen({ children }: { children: ReactNode }) {
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ alignItems: 'center', padding: spacing.lg, paddingBottom: spacing.xl * 2 + insets.bottom }}
+          contentContainerStyle={{ alignItems: 'center', padding: width < 700 ? spacing.md : spacing.lg, paddingBottom: spacing.xl * 2 + insets.bottom }}
         >
           <Animated.View
             style={{
               width: '100%',
               maxWidth: contentMaxWidth(mode, width),
-              gap: spacing.md,
+              gap: width < 700 ? spacing.sm + 6 : spacing.md,
               opacity: t,
               transform: [{ translateY: t.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }],
             }}

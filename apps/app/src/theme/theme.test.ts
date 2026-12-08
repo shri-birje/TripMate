@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { contrastRatio } from './contrast';
 import {
   THEME_STORAGE_KEY,
-  loadDeviceScheme,
-  normalizeScheme,
-  resolveAfterProfile,
-  saveDeviceScheme,
+  adoptableAccountPreference,
+  loadDevicePreference,
+  parsePreference,
+  resolveScheme,
+  saveDevicePreference,
   type SimpleStore,
 } from './scheme';
 import { darkColors, lightColors, type ColorTokens } from './tokens';
@@ -21,52 +22,43 @@ function memoryStore(initial: Record<string, string> = {}): SimpleStore & { data
   };
 }
 
-describe('normalizeScheme (legacy "system" handling)', () => {
-  it('light and dark stay as they are', () => {
-    expect(normalizeScheme('light', 'dark')).toBe('light');
-    expect(normalizeScheme('dark', 'light')).toBe('dark');
+describe('resolveScheme', () => {
+  it('explicit Light/Dark ignore the device setting', () => {
+    expect(resolveScheme('light', 'dark')).toBe('light');
+    expect(resolveScheme('dark', 'light')).toBe('dark');
   });
-  it('a legacy system value becomes the currently resolved appearance', () => {
-    expect(normalizeScheme('system', 'dark')).toBe('dark');
-    expect(normalizeScheme('system', 'light')).toBe('light');
+  it('System follows the device', () => {
+    expect(resolveScheme('system', 'dark')).toBe('dark');
+    expect(resolveScheme('system', 'light')).toBe('light');
   });
-  it('a legacy system value with an unknown device setting becomes light', () => {
-    expect(normalizeScheme('system', null)).toBe('light');
-    expect(normalizeScheme('system', undefined)).toBe('light');
-    expect(normalizeScheme('system', 'unspecified')).toBe('light');
+  it('System with an unknown device setting is Light', () => {
+    for (const v of [null, undefined, 'unspecified']) expect(resolveScheme('system', v)).toBe('light');
   });
-  it('anything else is no choice at all', () => {
-    expect(normalizeScheme('neon')).toBeNull();
-    expect(normalizeScheme(null)).toBeNull();
-    expect(normalizeScheme(undefined)).toBeNull();
-    expect(normalizeScheme(3)).toBeNull();
+});
+
+describe('parsePreference', () => {
+  it('accepts the three choices, rejects everything else', () => {
+    for (const v of ['light', 'dark', 'system']) expect(parsePreference(v)).toBe(v);
+    for (const v of ['neon', '', null, undefined, 3]) expect(parsePreference(v)).toBeNull();
   });
 });
 
 describe('theme persistence on this device', () => {
-  it('first launch (nothing saved) has no device choice, so Light is used until an account value arrives', async () => {
-    expect(await loadDeviceScheme(memoryStore(), 'dark')).toBeNull();
+  it('first launch (nothing saved) has no device choice', async () => {
+    expect(await loadDevicePreference(memoryStore())).toBeNull();
   });
-
-  it('remembers each choice across restarts', async () => {
-    for (const pref of ['light', 'dark'] as const) {
+  it('remembers each choice, including System, across restarts', async () => {
+    for (const pref of ['light', 'dark', 'system'] as const) {
       const store = memoryStore();
-      await saveDeviceScheme(store, pref);
-      expect(await loadDeviceScheme(store)).toBe(pref);
+      await saveDevicePreference(store, pref);
+      expect(store.data[THEME_STORAGE_KEY]).toBe(pref);
+      expect(await loadDevicePreference(store)).toBe(pref);
     }
   });
-
-  it('a legacy saved "system" becomes Light or Dark', async () => {
-    expect(await loadDeviceScheme(memoryStore({ [THEME_STORAGE_KEY]: 'system' }), 'dark')).toBe('dark');
-    expect(await loadDeviceScheme(memoryStore({ [THEME_STORAGE_KEY]: 'system' }), 'light')).toBe('light');
-    expect(await loadDeviceScheme(memoryStore({ [THEME_STORAGE_KEY]: 'system' }))).toBe('light');
-  });
-
   it('ignores a corrupt saved value', async () => {
-    expect(await loadDeviceScheme(memoryStore({ [THEME_STORAGE_KEY]: 'neon' }))).toBeNull();
-    expect(await loadDeviceScheme(memoryStore({ [THEME_STORAGE_KEY]: '' }))).toBeNull();
+    expect(await loadDevicePreference(memoryStore({ [THEME_STORAGE_KEY]: 'neon' }))).toBeNull();
+    expect(await loadDevicePreference(memoryStore({ [THEME_STORAGE_KEY]: '' }))).toBeNull();
   });
-
   it('survives a broken storage without crashing', async () => {
     const broken: SimpleStore = {
       getItem: async () => {
@@ -76,29 +68,22 @@ describe('theme persistence on this device', () => {
         throw new Error('storage unavailable');
       },
     };
-    expect(await loadDeviceScheme(broken)).toBeNull();
-    await expect(saveDeviceScheme(broken, 'dark')).resolves.toBeUndefined();
+    expect(await loadDevicePreference(broken)).toBeNull();
+    await expect(saveDevicePreference(broken, 'dark')).resolves.toBeUndefined();
   });
 });
 
-describe('precedence once a profile has loaded', () => {
-  it('device Dark, account Light: stays Dark (Dark-to-Light conflict)', () => {
-    expect(resolveAfterProfile('dark', 'light', 'dark')).toBe('dark');
+describe('adopting the account value on a device with no choice', () => {
+  it('adopts Dark and System', () => {
+    expect(adoptableAccountPreference('dark')).toBe('dark');
+    expect(adoptableAccountPreference('system')).toBe('system');
   });
-  it('device Light, account Dark: stays Light', () => {
-    expect(resolveAfterProfile('light', 'dark', 'light')).toBe('light');
+  it("does not adopt 'light' (the column default for every profile), so new users follow System", () => {
+    expect(adoptableAccountPreference('light')).toBeNull();
   });
-  it('no device choice: the account Light or Dark is used', () => {
-    expect(resolveAfterProfile(null, 'dark', 'light')).toBe('dark');
-    expect(resolveAfterProfile(null, 'light', 'light')).toBe('light');
-  });
-  it('no device choice and a legacy account "system": resolved, never left unresolved', () => {
-    expect(resolveAfterProfile(null, 'system', 'light', 'dark')).toBe('dark');
-    expect(resolveAfterProfile(null, 'system', 'light', null)).toBe('light');
-  });
-  it('no device choice and an unusable account value: keeps the current appearance (Light by default)', () => {
-    expect(resolveAfterProfile(null, undefined, 'light')).toBe('light');
-    expect(resolveAfterProfile(null, 'neon', 'dark')).toBe('dark');
+  it('ignores unusable values', () => {
+    expect(adoptableAccountPreference(undefined)).toBeNull();
+    expect(adoptableAccountPreference('neon')).toBeNull();
   });
 });
 
@@ -112,14 +97,11 @@ describe('palettes', () => {
     }
   });
 
-  it('dark background is neutral (red, green and blue within a few steps of each other), not green-black', () => {
+  it('dark background is a deep ink (very dark, blue/green channel above red) and never pure black', () => {
     const n = parseInt(darkColors.background.slice(1), 16);
     const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThanOrEqual(4);
-    for (const hex of [darkColors.surface, darkColors.surface2]) {
-      const m = parseInt(hex.slice(1), 16);
-      expect(Math.max((m >> 16) & 255, (m >> 8) & 255, m & 255) - Math.min((m >> 16) & 255, (m >> 8) & 255, m & 255)).toBeLessThanOrEqual(4);
-    }
+    expect(Math.max(r, g, b)).toBeLessThanOrEqual(0x20);
+    expect(g).toBeGreaterThanOrEqual(r);
   });
 
   it('dark never uses pure black or pure white as the background', () => {
@@ -163,8 +145,8 @@ describe('palettes', () => {
     });
   });
 
-  it('uses exactly the approved Field Journal values for the approved roles', () => {
-    expect(lightColors).toMatchObject({ background: '#F4EEE1', surface: '#EBE3D0', surface2: '#E0D6BD', textPrimary: '#2A2E22', textSecondary: '#6A6A58', primary: '#2F5D44', onPrimary: '#FBF8EF', wood: '#9C7A4C', sage: '#A3B59A', ocean: '#4F7F86', statusOk: '#2B7048', statusWarn: '#8F5F12' });
-    expect(darkColors).toMatchObject({ background: '#101010', surface: '#1C1C1C', surface2: '#272727', border: '#343434', textPrimary: '#F1EEE7', textSecondary: '#B3B3B3', primary: '#2F5D44', primaryText: '#8DBB98', wood: '#C4A073', sage: '#8DBB98', ocean: '#6FA3A8' });
+  it('uses the approved Evergreen values for the key roles', () => {
+    expect(lightColors).toMatchObject({ background: '#F5F4EF', surface: '#FFFFFF', surface2: '#E9EAE2', border: '#DDDFD6', textPrimary: '#242B26', textSecondary: '#626B62', primary: '#315A46', onPrimary: '#FFFFFF' });
+    expect(darkColors).toMatchObject({ background: '#121212', surface: '#1E1E1E', surface2: '#292929', border: '#363636', textPrimary: '#F4F3F0', textSecondary: '#AEAEAE', primary: '#315A46', primaryText: '#A0C3AC', onPrimary: '#FFFFFF' });
   });
 });

@@ -15,6 +15,7 @@ import type {
   RepaymentRef,
   RequestReversalVars,
   RequestedReversal,
+  ReverseAttestedVars,
   ReversalRef,
 } from './repaymentService';
 
@@ -85,6 +86,12 @@ export function useCancelRepayment(tripId: string) {
 }
 export function useRequestReversal(tripId: string) {
   return useMutation<RequestedReversal, RepaymentError, Omit3<RequestReversalVars>>(useOptions(tripId).requestReversal);
+}
+export function useRecordAttestedRepayment(tripId: string) {
+  return useMutation<RecordedRepayment, RepaymentError, Omit3<RecordRepaymentVars>>(useOptions(tripId).recordAttested);
+}
+export function useReverseAttestedRepayment(tripId: string) {
+  return useMutation<RequestedReversal, RepaymentError, Omit3<ReverseAttestedVars>>(useOptions(tripId).reverseAttested);
 }
 export function useRespondToReversal(tripId: string) {
   return useMutation<ChangedReversal, RepaymentError, Omit3<ReversalRef> & { decision: 'acknowledge' | 'decline'; note?: string | null }>(useOptions(tripId).respond);

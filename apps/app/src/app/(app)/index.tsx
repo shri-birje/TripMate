@@ -4,10 +4,12 @@ import { Pressable, View } from 'react-native';
 import { groupTripsByPhase, tripsForHomeFilter, type HomeFilter, type Trip } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
+import { Brand } from '../../components/Brand';
 import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { Icon } from '../../components/Icon';
 import { FadeSwap, Screen } from '../../components/Screen';
+import { HomeSummary } from '../../features/trips/HomeSummary';
 import { UnderlineTabs } from '../../components/UnderlineTabs';
 import { useProfile } from '../../features/profile/profileApi';
 import { TripCard } from '../../features/trips/TripCard';
@@ -48,15 +50,15 @@ export default function HomeScreen() {
   const visibleCount = groups ? groups.ongoing.length + groups.upcoming.length + groups.completed.length : 0;
   const shown: Trip[] = groups ? tripsForHomeFilter(groups, phase) : [];
   const countOf = (f: Phase) => (groups ? tripsForHomeFilter(groups, f).length : 0);
+  // The trip that is happening now (or, failing that, the next one): the one whose spending is shown first on Home.
+  const focusTrip = groups ? (groups.ongoing[0] ?? groups.upcoming[0] ?? null) : null;
   const newTrip = () => router.push('/trips/new');
   const openTrip = (tripId: string) => router.push(`/trips/${tripId}`);
 
   return (
     <Screen>
-      <View style={{ marginTop: spacing.sm, gap: spacing.xs }}>
-        <AppText variant="eyebrow" tone="accent">
-          TripMate
-        </AppText>
+      <View style={{ marginTop: spacing.sm, gap: spacing.sm }}>
+        <Brand />
         <AppText variant="title" testID="greeting">
           {profileLoading ? 'Welcome' : `Hello, ${firstName ?? 'traveller'}`}
         </AppText>
@@ -68,7 +70,7 @@ export default function HomeScreen() {
         onPress={() => router.navigate('/search')}
         role="button"
         aria-label="Search your trips"
-        style={{ minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2, paddingHorizontal: spacing.md, borderRadius: radius.md, backgroundColor: colors.surface }}
+        style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2, paddingHorizontal: spacing.md, borderRadius: radius.md, backgroundColor: colors.surface }}
       >
         <Icon name="search" color={colors.textSecondaryOnSurface} size={22} />
         <AppText tone="secondary" style={{ color: colors.textSecondaryOnSurface }}>
@@ -103,6 +105,7 @@ export default function HomeScreen() {
 
       {groups && visibleCount > 0 && (
         <>
+          <HomeSummary focus={focusTrip} tripIds={(trips ?? []).filter((t) => t.status !== 'archived').map((t) => t.id)} />
           <UnderlineTabs
             label="Trip status"
             testIDPrefix="status"
@@ -111,7 +114,7 @@ export default function HomeScreen() {
             onChange={setPhase}
           />
           <FadeSwap contentKey={phase}>
-            <View testID={`section-${phase}`} style={mode === 'desktop' ? { gap: spacing.md, flexDirection: 'row', flexWrap: 'wrap' } : { gap: spacing.md }}>
+            <View testID={`section-${phase}`} style={mode === 'desktop' ? { gap: spacing.sm + 2, flexDirection: 'row', flexWrap: 'wrap' } : { gap: spacing.sm + 2 }}>
               {shown.length === 0 ? (
                 <Card>
                   <AppText variant="heading" testID={`empty-${phase}`}>
@@ -121,7 +124,7 @@ export default function HomeScreen() {
                 </Card>
               ) : (
                 shown.map((t) => (
-                  <View key={t.id} style={mode === 'desktop' ? { width: '48.5%' } : undefined}>
+                  <View key={t.id} style={mode === 'desktop' ? { width: '49%' } : undefined}>
                     <TripCard trip={t} onPress={() => openTrip(t.id)} />
                   </View>
                 ))

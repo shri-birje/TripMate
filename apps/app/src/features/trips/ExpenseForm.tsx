@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
-import { View } from 'react-native';
+import { Platform, View, useWindowDimensions } from 'react-native';
+import { useTheme } from '../../theme/ThemeProvider';
 import {
   bpToPercentText,
+  expenseDateWindow,
   formToDraft,
   parseDateInput,
   payerGap,
@@ -20,14 +22,15 @@ import {
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
-import { Card } from '../../components/Card';
 import { CheckRow } from '../../components/CheckRow';
 import { Reveal } from '../../components/Reveal';
+import { StatusGlyph } from '../../components/Banner';
 import { SegmentedControl } from '../../components/SegmentedControl';
 import { NumericField } from '../../components/NumericField';
 import { TextField } from '../../components/TextField';
 import { formatMoney } from '../../lib/format';
 import { spacing } from '../../theme/tokens';
+import { CategoryPicker } from './CategoryPicker';
 import { DateField } from './DateField';
 
 interface Props {
@@ -41,11 +44,42 @@ interface Props {
   error: string | null;
   /** When true (editing), Save stays off until something has changed. */
   requireChange?: boolean;
+  /** A PRIVATE expense: only for the signed-in person, so it has no payers, split or sharers to choose. */
+  personal?: boolean;
   onSubmit: (draft: ExpenseDraft) => void;
   onCancel: () => void;
 }
 
-const NONE = 'none';
+
+/** The currency symbol for the big amount (falls back to the code). */
+function currencySymbol(code: string): string {
+  try {
+    return new Intl.NumberFormat('en', { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol' }).formatToParts(0).find((p) => p.type === 'currency')?.value ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** An inline validation message: icon plus text, never colour alone. */
+function InlineError({ children, testID }: { children: React.ReactNode; testID?: string }) {
+  const { colors } = useTheme();
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: spacing.xs + 2 }} aria-live="polite">
+      <View style={{ paddingTop: 1 }}>
+        <StatusGlyph kind="error" color={colors.statusErrorOnSurface} size={16} />
+      </View>
+      <AppText variant="small" tone="error" testID={testID} style={{ flex: 1 }}>
+        {children}
+      </AppText>
+    </View>
+  );
+}
+
+/** A plain form section: a quiet hairline above, a heading, then the fields. No box around it. */
+function Section({ children }: { children: React.ReactNode }) {
+  const { colors } = useTheme();
+  return <View style={{ gap: spacing.sm + 2, paddingTop: spacing.md, borderTopWidth: 1, borderTopColor: colors.border }}>{children}</View>;
+}
 
 /**
  * The form for a shared, equally split expense (used to add and to edit).
@@ -68,7 +102,7 @@ const METHOD_NOTE: Record<SplitMethod, string> = {
   percentage: 'Type each person\'s share as a percentage, for example 33.33. They must add up to 100%.',
   shares: 'Type shares, for example 2 : 1 : 1. Each person pays in proportion to their shares.',
 };
-export function ExpenseForm({ details, categories, categoriesLoading, initial, submitLabel, busy, error, requireChange = false, onSubmit, onCancel }: Props) {
+export function ExpenseForm({ details, categories, categoriesLoading, initial, submitLabel, busy, error, requireChange = false, personal = false, onSubmit, onCancel }: Props) {
   const { trip, members } = details;
   const [values, setValues] = useState<ExpenseFormValues>(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -80,6 +114,8 @@ export function ExpenseForm({ details, categories, categoriesLoading, initial, s
   const payerIds = Object.keys(values.payerAmounts);
   const severalPayers = payerIds.length > 1;
   const tripStartIso = trip.startDate;
+  // Any day from 365 days before the trip to 180 days after it (ADR-072): advance bookings and late charges are real expenses too.
+  const window = expenseDateWindow(trip.startDate, trip.endDate);
 
   const split = splitGap(values);
   const preview = useMemo(() => splitPreview(values), [values]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -104,8 +140,7 @@ export function ExpenseForm({ details, categories, categoriesLoading, initial, s
   const memberOrder = members.map((m) => m.id);
   const percentOf = (bp: number) => `${bpToPercentText(bp)}%`;
 
-  const categoryOptions = [{ value: NONE, label: 'None' }, ...categories.map((c) => ({ value: c.key, label: c.name }))];
-  const money = (minor: number) => formatMoney(minor, trip.currency);
+    const money = (minor: number) => formatMoney(minor, trip.currency);
 
   /** The live "still to assign" line for the typed split values. */
   function splitGapText(): string {
@@ -124,13 +159,19 @@ export function ExpenseForm({ details, categories, categoriesLoading, initial, s
     return split.incomplete ? 'Enter each person\'s shares as a whole number.' : `${split.assigned} ${split.assigned === 1 ? 'share' : 'shares'} in total.`;
   }
 
+  const wide = useWindowDimensions().width >= 960;
+  const { colors } = useTheme();
   return (
-    <>
-      <Card>
+    <View style={{ width: '100%', maxWidth: 1040, alignSelf: 'center' }}>
+      <View style={{ flexDirection: wide ? 'row' : 'column', alignItems: 'flex-start', gap: wide ? spacing.xl : spacing.md }}>
+      <View style={{ flexGrow: wide ? 1 : 0, flexShrink: 1, flexBasis: wide ? 0 : 'auto', width: wide ? undefined : '100%', gap: spacing.md, minWidth: 0 }}>
+      <Section>
         <AppText variant="heading">The expense</AppText>
         <TextField testID="expense-title" label="What was it for?" value={values.title} onChangeText={(v) => set('title', v)} error={errors.title} placeholder="Beach dinner" autoCapitalize="sentences" maxLength={120} />
         <NumericField
           kind="money"
+          large
+          prefix={currencySymbol(trip.currency)}
           testID="expense-amount"
           label={`Total amount (${trip.currency})`}
           value={values.amount}
@@ -144,29 +185,32 @@ export function ExpenseForm({ details, categories, categoriesLoading, initial, s
           value={values.date}
           onChangeText={(v) => set('date', v)}
           error={errors.date}
-          minIso={trip.startDate}
-          maxIso={trip.endDate}
+          minIso={window?.from ?? trip.startDate}
+          maxIso={window?.to ?? trip.endDate}
           limitTyping
-          helper={`Within the trip: ${trip.startDate.split('-').reverse().join('/')} to ${trip.endDate.split('-').reverse().join('/')}`}
+          helper={`The trip runs ${trip.startDate.split('-').reverse().join('/')} to ${trip.endDate.split('-').reverse().join('/')}. Booked ahead or paid afterwards? Pick that day.`}
           placeholder="28/12/2026"
           initialViewIso={parseDateInput(values.date) ?? tripStartIso}
         />
-        <View style={{ gap: spacing.xs }}>
-          <AppText variant="small" tone="secondary" style={{ fontWeight: '600' }}>
-            Category
-          </AppText>
-          {categoriesLoading && categories.length === 0 ? (
+        {categoriesLoading && categories.length === 0 ? (
+          <View style={{ gap: spacing.xs }}>
+            <AppText variant="small" tone="secondary" style={{ fontWeight: '600' }}>
+              Category
+            </AppText>
             <AppText variant="small" tone="secondary" testID="expense-categories-loading">
               Loading categories…
             </AppText>
-          ) : (
-            <SegmentedControl label="Category" testIDPrefix="expense-category" options={categoryOptions} value={values.categoryKey ?? NONE} onChange={(v) => set('categoryKey', v === NONE ? null : v)} />
-          )}
-        </View>
+          </View>
+        ) : (
+          <CategoryPicker label="Category" testID="expense-category" categories={categories} allowNone value={values.categoryKey ?? null} onChange={(v) => set('categoryKey', v)} />
+        )}
         <TextField testID="expense-notes" label="Notes (optional)" value={values.notes} onChangeText={(v) => set('notes', v)} error={errors.notes} multiline maxLength={1000} />
-      </Card>
+      </Section>
 
-      <Card>
+      </View>
+      <View style={{ flexGrow: wide ? 1 : 0, flexShrink: 1, flexBasis: wide ? 0 : 'auto', width: wide ? undefined : '100%', gap: spacing.md, minWidth: 0 }}>
+      {!personal && (
+      <Section>
         <AppText variant="heading">Who paid?</AppText>
         <AppText variant="small" tone="secondary">
           Choose one person, or several if the bill was split between payers.
@@ -206,13 +250,13 @@ export function ExpenseForm({ details, categories, categoriesLoading, initial, s
           </AppText>
         )}
         {errors.payers && (
-          <AppText variant="small" tone="error" testID="expense-payers-error">
-            {errors.payers}
-          </AppText>
+          <InlineError testID="expense-payers-error">{errors.payers}</InlineError>
         )}
-      </Card>
+      </Section>
+      )}
 
-      <Card>
+      {!personal && (
+      <Section>
         <AppText variant="heading">How is it split?</AppText>
         <SegmentedControl<SplitMethod> label="How is it split?" testIDPrefix="expense-method" options={METHODS} value={values.splitMethod} onChange={(m) => setValues(setSplitMethod(values, m))} />
         <AppText variant="small" tone="secondary" testID="expense-method-note">
@@ -253,34 +297,31 @@ export function ExpenseForm({ details, categories, categoriesLoading, initial, s
           </AppText>
         )}
         {errors.split && (
-          <AppText variant="small" tone="error" testID="expense-split-error">
-            {errors.split}
-          </AppText>
+          <InlineError testID="expense-split-error">{errors.split}</InlineError>
         )}
         {errors.participants && (
-          <AppText variant="small" tone="error" testID="expense-participants-error">
-            {errors.participants}
-          </AppText>
+          <InlineError testID="expense-participants-error">{errors.participants}</InlineError>
         )}
-      </Card>
+      </Section>
+      )}
 
-      {preview && (
-        <Card>
+      {!personal && preview && (
+        <Section>
           <AppText variant="heading">How it splits</AppText>
           <AppText variant="small" tone="secondary" testID="expense-preview-note">
             A preview. The final amounts are worked out when you save.
           </AppText>
-          <View testID="expense-preview" style={{ gap: spacing.xs }}>
-            {members.filter((m) => preview.has(m.id)).map((m) => (
-              <View key={m.id} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md }}>
+          <View testID="expense-preview">
+            {members.filter((m) => preview.has(m.id)).map((m, i) => (
+              <View key={m.id} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md, minHeight: 44, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: colors.border }}>
                 <AppText style={{ flex: 1 }}>{m.displayName}</AppText>
-                <AppText testID={`expense-share-${m.id}`} style={{ fontWeight: '600' }}>
+                <AppText testID={`expense-share-${m.id}`} style={{ fontWeight: '600', fontVariant: ['tabular-nums'] }}>
                   {money(preview.get(m.id)!)}
                 </AppText>
               </View>
             ))}
           </View>
-        </Card>
+        </Section>
       )}
 
       {errors.form && (
@@ -293,8 +334,22 @@ export function ExpenseForm({ details, categories, categoriesLoading, initial, s
           {error}
         </Banner>
       )}
-      <Button testID="expense-save" label={submitLabel} loading={busy} disabled={requireChange && !dirty} onPress={submit} />
-      <Button testID="expense-cancel" label="Cancel" variant="secondary" disabled={busy} onPress={onCancel} />
-    </>
+      </View>
+      </View>
+      {/* The actions stay at the bottom of the visible page (sticky on the web), above the keyboard and the bottom bar. */}
+      <View
+        style={[
+          { flexDirection: wide ? 'row-reverse' : 'column', gap: spacing.sm, paddingTop: spacing.sm, paddingBottom: spacing.sm, marginTop: spacing.md, backgroundColor: colors.background, borderTopWidth: 1, borderTopColor: colors.border },
+          Platform.OS === 'web' ? ({ position: 'sticky', bottom: 0, zIndex: 5 } as object) : null,
+        ]}
+      >
+        <View style={wide ? { minWidth: 180 } : undefined}>
+          <Button testID="expense-save" label={submitLabel} loading={busy} disabled={requireChange && !dirty} onPress={submit} />
+        </View>
+        <View style={wide ? { minWidth: 120 } : undefined}>
+          <Button testID="expense-cancel" label="Cancel" variant="secondary" disabled={busy} onPress={onCancel} />
+        </View>
+      </View>
+    </View>
   );
 }

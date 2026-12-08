@@ -70,7 +70,7 @@ interface SelectOptions {
   count?: 'exact';
 }
 
-export type ExpenseFunction = 'create_expense' | 'update_expense' | 'delete_expense' | 'restore_expense' | 'trip_member_balances';
+export type ExpenseFunction = 'create_expense' | 'create_personal_expense' | 'update_expense' | 'delete_expense' | 'restore_expense' | 'trip_member_balances';
 
 export interface ExpenseClient {
   rpc(fn: ExpenseFunction, args: Record<string, unknown>): Reply<unknown>;
@@ -82,7 +82,7 @@ export interface ExpenseClient {
 }
 
 /** Exactly what is asked of each table. No "*": a column added later can never reach a screen by accident. */
-export const EXPENSE_COLUMNS = 'id, trip_id, title, amount_minor, category_id, spent_on, notes, split_method, created_by, updated_by, created_at, updated_at, version, deleted_at, deleted_by';
+export const EXPENSE_COLUMNS = 'id, trip_id, title, amount_minor, category_id, spent_on, notes, split_method, scope, created_by, updated_by, created_at, updated_at, version, deleted_at, deleted_by';
 export const PAYER_COLUMNS = 'expense_id, trip_member_id, paid_minor';
 export const SHARE_COLUMNS = 'expense_id, trip_member_id, share_minor, input_value';
 export const CATEGORY_COLUMNS = 'id, key, name, icon, sort_order';
@@ -117,7 +117,7 @@ export const EXPENSE_MESSAGES: Record<ExpenseErrorKind, string> = {
   amounts: 'What was paid has to add up to the total.',
   split_total: 'The split does not add up: amounts must add up to the total and percentages to 100%.',
   split_value: 'Check the numbers typed for each person: percentages from 0.01 to 100, shares as whole numbers from 1, amounts zero or more.',
-  outside_dates: "The day has to fall within the trip's dates.",
+  outside_dates: 'The day has to be within 365 days before the trip starts and 180 days after it ends.',
   participant_inactive: 'Someone you chose to share this has left the trip. Choose only people who are still on it.',
   payer_inactive: 'Someone you listed as a payer has left the trip. Choose only people who are still on it.',
   category: 'Pick a category from the list.',
@@ -161,7 +161,8 @@ function toError(error: PgError): ExpenseError {
   if (text.includes('trip_not_found')) return E('unavailable');
   if (text.includes('trip_archived')) return E('archived');
   if (text.includes('not_allowed')) return E('not_allowed');
-  if (text.includes('expense_not_found')) return E('not_found');
+  if (text.includes('expense_not_found') || text.includes('scope_immutable')) return E('not_found');
+  if (text.includes('personal_expense_shape')) return E('invalid');
   if (text.includes('version_conflict')) return E('conflict');
   if (text.includes('expense_deleted')) return E('deleted');
   if (text.includes('expense_id_taken')) return E('taken');
@@ -257,6 +258,28 @@ export async function createExpense(client: ExpenseClient, vars: CreateExpenseVa
   if (!isValidTripId(vars.expenseId)) throw new ExpenseError('invalid', EXPENSE_MESSAGES.invalid);
   const clean = cleanDraft(vars.draft, vars.context);
   const row = asRecord((await rpc(client, 'create_expense', createExpenseRpcArgs(vars.tripId, vars.expenseId.toLowerCase(), clean)))[0]);
+  if (!row || typeof row.expense_id !== 'string' || !validVersion(row.version) || typeof row.created !== 'boolean') throw E('unknown');
+  return { expenseId: row.expense_id, version: row.version, created: row.created };
+}
+
+/** Records a PRIVATE expense of the signed-in person alone: visible only to them, never part of any balance. Safe to retry with the same id. */
+export async function createPersonalExpense(client: ExpenseClient, vars: CreateExpenseVars): Promise<CreatedExpense> {
+  if (!isValidTripId(vars.tripId)) throw badTrip();
+  if (!isValidTripId(vars.expenseId)) throw new ExpenseError('invalid', EXPENSE_MESSAGES.invalid);
+  const clean = cleanDraft(vars.draft, vars.context);
+  const row = asRecord(
+    (
+      await rpc(client, 'create_personal_expense', {
+        p_trip_id: vars.tripId,
+        p_expense_id: vars.expenseId.toLowerCase(),
+        p_title: clean.title,
+        p_amount_minor: clean.amountMinor,
+        p_spent_on: clean.spentOn,
+        p_category_key: clean.categoryKey,
+        p_notes: clean.notes,
+      })
+    )[0],
+  );
   if (!row || typeof row.expense_id !== 'string' || !validVersion(row.version) || typeof row.created !== 'boolean') throw E('unknown');
   return { expenseId: row.expense_id, version: row.version, created: row.created };
 }

@@ -3,6 +3,8 @@ import { useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import {
   NO_MONEY_NOTE,
+  OWNER_ATTESTED_LABEL,
+  canOwnerAttest,
   RECORD_EXPLANATION,
   REPAYMENT_METHODS,
   REPAYMENT_NOTE_MAX,
@@ -33,7 +35,8 @@ import { useTheme } from '../../theme/ThemeProvider';
 import { radius, spacing } from '../../theme/tokens';
 import { useUserId } from '../auth/AuthProvider';
 import { useTripBalances } from './expenseApi';
-import { useRecordRepayment, useRepayments } from './repaymentApi';
+import { useRecordAttestedRepayment, useRecordRepayment, useRepayments } from './repaymentApi';
+import { useTripKind } from './tripKindApi';
 import { useNameOf } from './RepaymentParts';
 import type { RepaymentError } from './repaymentService';
 
@@ -58,17 +61,23 @@ export function RepaymentForm({ details, prefill }: { details: TripDetails; pref
   const userId = useUserId();
   const name = useNameOf(details);
   const ctx = { details, userId };
-  const payers = payerOptions(ctx);
+  const { collaborated, ready } = useTripKind(details);
+  // On an owner-managed trip (one account holder plus guests) the owner records settlements for everyone, in one step, labelled as recorded by the owner.
+  const attested = canOwnerAttest(details, userId, collaborated);
+  const payers = attested ? details.members.map((m) => ({ memberId: m.id, proxy: m.userId !== userId })) : payerOptions(ctx);
+  const recordAttested = useRecordAttestedRepayment(trip.id);
   const balances = useTripBalances(trip.id);
   const repayments = useRepayments(trip.id);
-  const record = useRecordRepayment(trip.id);
+  const recordPending = useRecordRepayment(trip.id);
+  const record = attested ? recordAttested : recordPending;
   const repaymentId = useRef(newRepaymentId());
   const submitting = useRef(false);
 
   const initialPayer = payers.find((p) => p.memberId === prefill.from)?.memberId ?? payers[0]?.memberId ?? '';
   const [payerId, setPayerId] = useState(initialPayer);
-  const receivers = receiverOptions(ctx, payerId);
-  const [receiverId, setReceiverId] = useState(prefill.to && receiverOptions(ctx, initialPayer).includes(prefill.to) ? prefill.to : '');
+  const receiversFor = (from: string) => (attested ? details.members.filter((m) => m.id !== from).map((m) => m.id) : receiverOptions(ctx, from));
+  const receivers = receiversFor(payerId);
+  const [receiverId, setReceiverId] = useState(prefill.to && receiversFor(initialPayer).includes(prefill.to) ? prefill.to : '');
   const [amount, setAmount] = useState(prefill.amountMinor !== undefined && prefill.amountMinor > 0 ? plainRupees(prefill.amountMinor) : '');
   const [method, setMethod] = useState<RepaymentMethod>('upi');
   const [note, setNote] = useState('');
@@ -90,6 +99,14 @@ export function RepaymentForm({ details, prefill }: { details: TripDetails; pref
 
   const back = () => router.replace(`/trips/${trip.id}/expenses?tab=repayments`);
 
+  // wait until it is known whether this trip has ever had two people with accounts, so the form never flashes the wrong mode
+  if (!ready) {
+    return (
+      <AppText tone="secondary" testID="repayment-new-loading">
+        Loading…
+      </AppText>
+    );
+  }
   if (payers.length === 0) {
     return (
       <Card>
@@ -129,7 +146,7 @@ export function RepaymentForm({ details, prefill }: { details: TripDetails; pref
       {
         onSuccess: () => {
           submitting.current = false;
-          router.replace(`/trips/${trip.id}/expenses?tab=repayments&status=pending&notice=recorded`);
+          router.replace(attested ? `/trips/${trip.id}/expenses?tab=repayments&status=confirmed&notice=attested` : `/trips/${trip.id}/expenses?tab=repayments&status=pending&notice=recorded`);
         },
         onError: (e: RepaymentError) => {
           submitting.current = false;
@@ -169,11 +186,13 @@ export function RepaymentForm({ details, prefill }: { details: TripDetails; pref
     <>
       <Card>
         <AppText variant="heading" testID="repayment-new-title">
-          Record a payment
+          {attested ? 'Record a settlement' : 'Record a payment'}
         </AppText>
         <AppText testID="repayment-new-explainer">{RECORD_EXPLANATION}</AppText>
         <AppText variant="small" tone="secondary" testID="repayment-new-nomoney">
-          {NO_MONEY_NOTE} It starts as pending and only counts once the person who was paid confirms it.
+          {attested
+            ? `${NO_MONEY_NOTE} You are the only person here with an account, so you record it yourself. It counts straight away and is shown as "${OWNER_ATTESTED_LABEL}": it is not confirmed by the other person.`
+            : `${NO_MONEY_NOTE} It starts as pending and only counts once the person who was paid confirms it.`}
         </AppText>
       </Card>
 
@@ -190,7 +209,7 @@ export function RepaymentForm({ details, prefill }: { details: TripDetails; pref
                 p.proxy ? 'No account: you record it for them' : null,
                 () => {
                   setPayerId(p.memberId);
-                  if (receiverId === p.memberId || (p.proxy && receiverId === details.members.find((m) => m.userId === userId)?.id)) setReceiverId('');
+                  if (receiverId === p.memberId || (!attested && p.proxy && receiverId === details.members.find((m) => m.userId === userId)?.id)) setReceiverId('');
                 },
                 `repayment-payer-${p.memberId}`,
                 name(p.memberId),
@@ -198,12 +217,12 @@ export function RepaymentForm({ details, prefill }: { details: TripDetails; pref
             )}
           </View>
         )}
-        {payerIsProxy && (
+        {payerIsProxy && !attested && (
           <AppText variant="small" tone="secondary" testID="repayment-proxy-note">
             {`You are recording this for ${name(payerId)}, who has no account. It will show you as the person who recorded it. You can't record a payment from a guest to yourself, because one admin can't act on both sides.`}
           </AppText>
         )}
-        {route && route.kind === 'none' && (
+        {!attested && route && route.kind === 'none' && (
           <Banner kind="info" testID="repayment-route-note">
             {route.message ?? ''}
           </Banner>
@@ -223,7 +242,7 @@ export function RepaymentForm({ details, prefill }: { details: TripDetails; pref
       <Card>
         <NumericField kind="money" testID="repayment-amount" label={`Amount (${trip.currency})`} value={amount} onChangeText={(v) => (setAmount(v), setErrors((e) => ({ ...e, amount: undefined, form: undefined })))} error={errors.amount} placeholder="1200" />
         {preview && (
-          <View style={{ gap: 2, padding: spacing.sm + 2, borderRadius: radius.md, backgroundColor: colors.surface2 }} testID="repayment-capacity">
+          <View style={{ gap: 2, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border }} testID="repayment-capacity">
             <AppText variant="small" style={{ fontWeight: '700' }} testID="repayment-capacity-max">
               {preview.maxMinor > 0 ? `Up to ${money(preview.maxMinor)} can be recorded` : 'Nothing can be recorded between these two right now'}
             </AppText>
@@ -259,7 +278,7 @@ export function RepaymentForm({ details, prefill }: { details: TripDetails; pref
         </Banner>
       )}
       <View style={{ gap: spacing.sm }}>
-        <Button testID="repayment-submit" label="Record repayment" loading={record.isPending} onPress={submit} />
+        <Button testID="repayment-submit" label={attested ? 'Record settlement' : 'Record repayment'} loading={record.isPending} onPress={submit} />
         <Button testID="repayment-cancel" label="Cancel" variant="secondary" disabled={record.isPending} onPress={back} />
       </View>
     </>

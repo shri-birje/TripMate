@@ -5,6 +5,8 @@ import { useState } from 'react';
 import { Platform } from 'react-native';
 import { LoadingScreen, SetupScreen } from '../components/StatusScreens';
 import { AuthProvider, useAuth } from '../features/auth/AuthProvider';
+import { LegalGuard } from '../features/legal/LegalGate';
+import { OnboardingGate } from '../features/onboarding/Onboarding';
 import { ThemeProfileSync } from '../features/profile/themeSync';
 import { pendingInvite } from '../lib/pendingInvite';
 import { ThemeProvider, useTheme } from '../theme/ThemeProvider';
@@ -54,9 +56,7 @@ function RouteGuard() {
 
   const signedIn = state.status === 'signedIn';
   const waitingInvite = pendingInvite.peek();
-  return (
-    <>
-      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+  const stack = (
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }}>
         {/* Signed out + trying to open an (app) screen  -> go to sign-in */}
         {/* (on the web, a signed-out visitor to the root address lands on the public website; phones go straight to sign-in) */}
@@ -73,8 +73,18 @@ function RouteGuard() {
         </Stack.Protected>
         {/* Invitation links and the About/Contact/Privacy/Terms/Help placeholder pages: open to everyone */}
         <Stack.Screen name="join/[token]" />
+        {/* where Google returns to; it only waits for the session and then moves on */}
+        <Stack.Screen name="auth-callback" />
         <Stack.Screen name="info/[page]" />
       </Stack>
+  );
+  return (
+    <>
+      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+      {/* every signed-in session, however it began (email, Google, a link), passes the legal-acceptance gate before any screen */}
+      <LegalGuard>
+        <OnboardingGate>{stack}</OnboardingGate>
+      </LegalGuard>
     </>
   );
 }

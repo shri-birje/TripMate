@@ -25,7 +25,7 @@ Thumbs.db
 !.vscode/settings.json
 
 # UI check output
-ui-check-screenshots/
+ui-check-screenshots*/
 
 # keys, certificates and credentials - never commit these
 *.pem
@@ -42,3 +42,9 @@ GoogleService-Info.plist
 # Supabase CLI local state (if the CLI is ever used)
 supabase/.temp/
 supabase/.branches/
+
+design-shots/
+
+# generated native projects (expo prebuild); never commit
+/apps/app/android/
+/apps/app/ios/

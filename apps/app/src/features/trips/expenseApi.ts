@@ -64,6 +64,11 @@ export function useCreateExpense(tripId: string) {
   return useMutation<CreatedExpense, ExpenseError, CreateExpenseVars>(options.create);
 }
 
+export function useCreatePersonalExpense(tripId: string) {
+  const options = useOptions(tripId);
+  return useMutation<CreatedExpense, ExpenseError, CreateExpenseVars>(options.createPersonal);
+}
+
 export function useUpdateExpense(tripId: string) {
   const options = useOptions(tripId);
   return useMutation<ChangedExpense, ExpenseError, UpdateExpenseVars>(options.update);

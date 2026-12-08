@@ -3,7 +3,7 @@
  * Pure (no React), so it is unit-tested. The navigation is hidden on full-screen forms (typing with the keyboard open)
  * and on Settings; everywhere else in the signed-in app it stays in place.
  */
-export type NavKey = 'home' | 'search' | 'create' | 'archived' | 'profile';
+export type NavKey = 'home' | 'insights' | 'create' | 'archived' | 'profile';
 
 export interface NavPlan {
   /** Show the bottom bar (phones) / side rail (desktop web). */
@@ -15,9 +15,11 @@ export interface NavPlan {
 export function navPlan(pathname: string): NavPlan {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
   if (path === '/' || path === '') return { visible: true, active: 'home' };
-  if (path === '/search') return { visible: true, active: 'search' };
+  // Search is reached from the Home search bar (and the desktop side rail); it is not a bottom-navigation destination, so nothing is highlighted
+  if (path === '/search') return { visible: true, active: null };
+  if (path === '/insights') return { visible: true, active: 'insights' };
   if (path === '/archived') return { visible: true, active: 'archived' };
-  if (path === '/profile') return { visible: true, active: 'profile' };
+  if (path === '/profile' || path === '/privacy-data') return { visible: true, active: 'profile' };
   if (path === '/settings') return { visible: false, active: 'profile' };
   if (path === '/trips/new') return { visible: false, active: 'create' };
   if (/^\/trips\/[^/]+$/.test(path)) return { visible: true, active: 'home' };
@@ -30,9 +32,9 @@ export function navPlan(pathname: string): NavPlan {
   return { visible: false, active: null };
 }
 
-export const NAV_ITEMS: readonly { key: NavKey; label: string; href: '/' | '/search' | '/trips/new' | '/archived' | '/profile'; testID: string }[] = [
+export const NAV_ITEMS: readonly { key: NavKey; label: string; href: '/' | '/insights' | '/trips/new' | '/archived' | '/profile'; testID: string }[] = [
   { key: 'home', label: 'Home', href: '/', testID: 'nav-home' },
-  { key: 'search', label: 'Search', href: '/search', testID: 'nav-search' },
+  { key: 'insights', label: 'Insights', href: '/insights', testID: 'nav-insights' },
   { key: 'create', label: 'Create trip', href: '/trips/new', testID: 'nav-create' },
   { key: 'archived', label: 'Archived', href: '/archived', testID: 'nav-archived' },
   { key: 'profile', label: 'Profile', href: '/profile', testID: 'nav-profile' },

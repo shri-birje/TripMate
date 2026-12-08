@@ -1,17 +1,26 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { StyleSheet, useColorScheme, View } from 'react-native';
-import { DEFAULT_SCHEME, loadDeviceScheme, normalizeScheme, saveDeviceScheme, type Scheme, type SimpleStore } from './scheme';
+import { Platform, StyleSheet, useColorScheme, View } from 'react-native';
+import {
+  DEFAULT_PREFERENCE,
+  adoptableAccountPreference,
+  loadDevicePreference,
+  resolveScheme,
+  saveDevicePreference,
+  type Preference,
+  type Scheme,
+  type SimpleStore,
+} from './scheme';
 import { darkColors, lightColors, type ColorTokens } from './tokens';
 
 interface ThemeContextValue {
-  /** What is showing right now: light or dark. (There is no third "system" option.) */
+  /** What is showing right now: light or dark (System already resolved, and live). */
   scheme: Scheme;
-  /** Same as `scheme`; kept so controls can read "what is selected". */
-  preference: Scheme;
+  /** What is selected: light, dark or system. */
+  preference: Preference;
   colors: ColorTokens;
   /** An explicit choice: changes the theme immediately and remembers it on this device. */
-  setPreference: (scheme: Scheme) => void;
+  setPreference: (preference: Preference) => void;
   /**
    * The account's saved value arrived (after sign-in). It is used only if this device has no choice of its own, and then it is
    * remembered on the device so it stays put. Never writes to the account.
@@ -22,23 +31,20 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children, store = AsyncStorage }: { children: ReactNode; store?: SimpleStore }) {
+  // Re-renders live when the phone/browser appearance changes.
   const systemScheme = useColorScheme();
-  const [scheme, setScheme] = useState<Scheme>(DEFAULT_SCHEME);
+  const [preference, setPreferenceState] = useState<Preference>(DEFAULT_PREFERENCE);
   const [ready, setReady] = useState(false);
   // Whether this device has a choice of its own (saved earlier, or made in this session). A ref: it never needs to redraw anything.
   const deviceChoice = useRef(false);
-  const systemRef = useRef(systemScheme);
-  systemRef.current = systemScheme;
 
-  // Read the saved choice once at start-up. A legacy "system" value becomes Light or Dark here and is saved back as such.
   useEffect(() => {
     let alive = true;
-    void loadDeviceScheme(store, systemRef.current).then((saved) => {
+    void loadDevicePreference(store).then((saved) => {
       if (!alive) return;
-      if (saved) {
+      if (saved && !deviceChoice.current) {
         deviceChoice.current = true;
-        setScheme(saved);
-        void saveDeviceScheme(store, saved);
+        setPreferenceState(saved);
       }
       setReady(true);
     });
@@ -48,10 +54,10 @@ export function ThemeProvider({ children, store = AsyncStorage }: { children: Re
   }, [store]);
 
   const setPreference = useCallback(
-    (next: Scheme) => {
+    (next: Preference) => {
       deviceChoice.current = true;
-      setScheme(next);
-      void saveDeviceScheme(store, next);
+      setPreferenceState(next);
+      void saveDevicePreference(store, next);
     },
     [store],
   );
@@ -59,23 +65,37 @@ export function ThemeProvider({ children, store = AsyncStorage }: { children: Re
   const adoptAccountTheme = useCallback(
     (value: unknown) => {
       if (deviceChoice.current) return; // this device's explicit choice takes precedence
-      const next = normalizeScheme(value, systemRef.current);
+      const next = adoptableAccountPreference(value);
       if (!next) return;
-      deviceChoice.current = true; // once established it is kept through sign-out and refresh
-      setScheme(next);
-      void saveDeviceScheme(store, next);
+      deviceChoice.current = true;
+      setPreferenceState(next);
+      void saveDevicePreference(store, next);
     },
     [store],
   );
 
+  const scheme = resolveScheme(preference, systemScheme);
   const colors = scheme === 'dark' ? darkColors : lightColors;
+  // Web: keep the document in step with the resolved scheme (the inline script in +html.tsx set the first paint).
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const h = document.documentElement;
+    h.setAttribute('data-theme', scheme);
+    h.style.colorScheme = scheme;
+    h.style.backgroundColor = colors.background;
+  }, [scheme, colors]);
+
   const value = useMemo(
-    () => ({ preference: scheme, scheme, colors, setPreference, adoptAccountTheme }),
-    [scheme, colors, setPreference, adoptAccountTheme],
+    () => ({ preference, scheme, colors, setPreference, adoptAccountTheme }),
+    [preference, scheme, colors, setPreference, adoptAccountTheme],
   );
 
-  // Wait for the saved choice before drawing anything, so a Dark-mode user never sees a flash of Light.
-  if (!ready) return <View style={[StyleSheet.absoluteFill, { backgroundColor: lightColors.background }]} />;
+  // Wait for the saved choice before drawing anything. On the web the page background was already set before first paint by the inline
+  // script in +html.tsx, so the placeholder is transparent there; on phones it uses the device appearance.
+  if (!ready) {
+    const bg = Platform.OS === 'web' ? 'transparent' : (systemScheme === 'dark' ? darkColors : lightColors).background;
+    return <View style={[StyleSheet.absoluteFill, { backgroundColor: bg }]} />;
+  }
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

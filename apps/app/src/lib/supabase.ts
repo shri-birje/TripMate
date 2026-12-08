@@ -20,7 +20,10 @@ export const supabase: SupabaseClient | null = config.ok
         storage: sessionStorage,
         persistSession: true, // stay signed in after closing the app
         autoRefreshToken: true, // quietly renew the short-lived access token
-        detectSessionInUrl: Platform.OS === 'web', // lets the website finish the "confirm your email" link
+        detectSessionInUrl: Platform.OS === 'web', // lets the website finish the "confirm your email" link and the Google return
+        // PKCE: sign-in links return a one-time code that only this device can exchange (needed for Continue with Google).
+        // A confirm-email link opened on a DIFFERENT device still confirms the address; the person then signs in normally.
+        flowType: 'pkce',
       },
     })
   : null;

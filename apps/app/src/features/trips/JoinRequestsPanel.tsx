@@ -6,7 +6,7 @@ import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { useTheme } from '../../theme/ThemeProvider';
-import { radius, spacing } from '../../theme/tokens';
+import { spacing } from '../../theme/tokens';
 import { useDecideJoinRequest, useJoinRequests } from './tripInviteApi';
 import { TripInviteError } from './tripInviteService';
 
@@ -85,7 +85,7 @@ export function JoinRequestsPanel({ details, userId, reload }: Props) {
   const question = pending ? (pending.approve ? approveQuestion(pending.request) : rejectQuestion(pending.request)) : { title: '', message: '' };
 
   return (
-    <View style={{ gap: spacing.xs, padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.surface2 }} testID="requests-section">
+    <View style={{ gap: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.md }} testID="requests-section">
       {notice && (
         <Banner kind="success" testID="requests-notice">
           {notice}

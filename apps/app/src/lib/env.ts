@@ -11,12 +11,14 @@
  */
 export interface PublicEnv {
   EXPO_PUBLIC_API_BASE_URL?: string | undefined;
+  EXPO_PUBLIC_SITE_URL?: string | undefined;
   EXPO_PUBLIC_SUPABASE_URL?: string | undefined;
   EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY?: string | undefined;
 }
 
 export const publicEnv: PublicEnv = {
   EXPO_PUBLIC_API_BASE_URL: process.env.EXPO_PUBLIC_API_BASE_URL,
+  EXPO_PUBLIC_SITE_URL: process.env.EXPO_PUBLIC_SITE_URL,
   EXPO_PUBLIC_SUPABASE_URL: process.env.EXPO_PUBLIC_SUPABASE_URL,
   EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
 };

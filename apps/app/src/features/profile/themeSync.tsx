@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Scheme } from '../../theme/scheme';
+import type { Preference } from '../../theme/scheme';
 import { useTheme } from '../../theme/ThemeProvider';
 import { useUserId } from '../auth/AuthProvider';
 import { useProfile, useUpdateTheme } from './profileApi';
@@ -8,8 +8,9 @@ import { useProfile, useUpdateTheme } from './profileApi';
  * Keeps the theme choice in step with the account, with this precedence:
  *
  *  1. A choice made on THIS device (browser or phone) always wins on that device.
- *  2. If the device has no choice yet, the account's saved Light/Dark is used (and then remembered on the device).
- *  3. Otherwise Light.
+ *  2. If the device has no choice yet, the account's saved Dark or System is used (and then remembered on the device). An account
+ *     value of 'light' is the column default for every profile, so it is not adopted (see adoptableAccountPreference).
+ *  3. Otherwise System (follows the device).
  *
  * Signing in never changes a theme chosen on the device, and this component never writes to the account: the account is only
  * updated when the person explicitly picks a theme (`useChangeTheme`). An old account value of "system" is turned into
@@ -37,7 +38,7 @@ export function useChangeTheme() {
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const change = useCallback(
-    (next: Scheme) => {
+    (next: Preference) => {
       // Picking an option is an explicit choice even when it is the one already showing (for example Light on a first visit): it is
       // remembered on this device so signing in cannot replace it. Only a real change is written to the account.
       const changed = next !== preference;

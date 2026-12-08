@@ -1,6 +1,9 @@
-import { useMemo } from 'react';
-import { View } from 'react-native';
-import { formatTenthsOfPercent, summarizeByCategory, type CategoryInsight, type TripDetails } from '@tripmate/core';
+import { createElement, useMemo, useState, type ReactNode } from 'react';
+import { Platform, View } from 'react-native';
+import { formatTenthsOfPercent, myLines, summarizeByCategory, type CategoryInsight, type TripDetails } from '@tripmate/core';
+import { SlidingSegments } from '../../components/SlidingSegments';
+import { useUserId } from '../auth/AuthProvider';
+import { useTripKind } from './tripKindApi';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
@@ -9,13 +12,14 @@ import { Icon } from '../../components/Icon';
 import { donutTiles } from '../../lib/donut';
 import { formatMoney } from '../../lib/format';
 import { useTheme } from '../../theme/ThemeProvider';
-import { radius, spacing } from '../../theme/tokens';
+import { spacing } from '../../theme/tokens';
 import { useWindowDimensions } from 'react-native';
 import { categoryColor, categoryIconName } from './chartColors';
 import { useExpenseCategories, useExpenses } from './expenseApi';
+import { WRAPS } from './RepaymentParts';
 
 const RING = 200; // donut outer diameter
-const THICKNESS = 34;
+const THICKNESS = 36; // thick ring: the centre total stays readable and the segments read at a glance
 const TILES = 240;
 
 /**
@@ -27,10 +31,18 @@ export function InsightsTab({ details }: { details: TripDetails }) {
   const { trip } = details;
   const expenses = useExpenses(trip.id);
   const categories = useExpenseCategories();
-  const insights = useMemo(
-    () => (expenses.data && categories.data ? summarizeByCategory(expenses.data, categories.data) : null),
-    [expenses.data, categories.data],
-  );
+  const userId = useUserId();
+  const { kind } = useTripKind(details);
+  const solo = kind === 'solo';
+  const [view, setView] = useState<'shared' | 'mine'>('shared');
+  const meId = details.members.find((m) => m.userId !== null && m.userId === userId)?.id ?? null;
+  const showMine = view === 'mine' && !solo && meId !== null;
+  // Shared Insights never include anyone's private expenses. "Mine" is my private expenses plus MY SHARE of shared ones (repayments are never spending).
+  const insights = useMemo(() => {
+    if (!expenses.data || !categories.data) return null;
+    if (showMine) return summarizeByCategory(myLines(expenses.data, meId!).map((l) => ({ categoryId: l.categoryId, amountMinor: l.costMinor, deleted: false })), categories.data);
+    return summarizeByCategory(expenses.data.filter((e) => e.scope !== 'personal'), categories.data);
+  }, [expenses.data, categories.data, showMine, meId]);
 
   if (expenses.isPending || categories.isPending) {
     return (
@@ -63,6 +75,19 @@ export function InsightsTab({ details }: { details: TripDetails }) {
   const money = (minor: number) => formatMoney(minor, trip.currency);
   if (insights.expenseCount === 0) {
     return (
+      <>
+      {!solo && (
+        <SlidingSegments<'shared' | 'mine'>
+          label="Whose spending"
+          testIDPrefix="insights-view"
+          value={view}
+          onChange={setView}
+          options={[
+            { value: 'shared', label: 'Whole trip' },
+            { value: 'mine', label: 'My spending' },
+          ]}
+        />
+      )}
       <Card>
         <AppText variant="heading" testID="insights-empty-title">
           No spending to show yet
@@ -71,24 +96,47 @@ export function InsightsTab({ details }: { details: TripDetails }) {
           Once expenses are added, you will see where the money went, by category.
         </AppText>
       </Card>
+      </>
     );
   }
+  const switcher = !solo && (
+    <SlidingSegments<'shared' | 'mine'>
+      label="Whose spending"
+      testIDPrefix="insights-view"
+      value={view}
+      onChange={setView}
+      options={[
+        { value: 'shared', label: 'Whole trip' },
+        { value: 'mine', label: 'My spending' },
+      ]}
+    />
+  );
   return (
     <>
+      {switcher}
       <SummaryCard total={money(insights.totalMinor)} count={insights.expenseCount} categoryCount={insights.categories.length} />
-      <BarsCard items={insights.categories} money={money} />
-      <DonutCard items={insights.categories} total={money(insights.totalMinor)} money={money} />
+      <TwoUp>
+        <DonutCard items={insights.categories} total={money(insights.totalMinor)} money={money} />
+        <BarsCard items={insights.categories} money={money} />
+      </TwoUp>
     </>
   );
 }
 
-function SummaryCard({ total, count, categoryCount }: { total: string; count: number; categoryCount: number }) {
+/** Side by side from desktop width, stacked below it. */
+export function TwoUp({ children }: { children: ReactNode }) {
+  const { width } = useWindowDimensions();
+  const wide = width >= 1024;
+  return <View style={{ flexDirection: wide ? 'row' : 'column', alignItems: 'stretch', gap: spacing.md }}>{(Array.isArray(children) ? children : [children]).map((c, i) => <View key={i} style={{ flex: wide ? 1 : undefined, minWidth: 0 }}>{c}</View>)}</View>;
+}
+
+export function SummaryCard({ total, count, categoryCount }: { total: string; count: number; categoryCount: number }) {
   const cell = (label: string, value: string, id: string) => (
     <View style={{ flex: 1, minWidth: 110, gap: 2 }}>
       <AppText variant="eyebrow" tone="secondary">
         {label}
       </AppText>
-      <AppText variant="heading" testID={id}>
+      <AppText variant="heading" testID={id} style={WRAPS}>
         {value}
       </AppText>
     </View>
@@ -104,7 +152,7 @@ function SummaryCard({ total, count, categoryCount }: { total: string; count: nu
   );
 }
 
-function BarsCard({ items, money }: { items: CategoryInsight[]; money: (m: number) => string }) {
+export function BarsCard({ items, money }: { items: CategoryInsight[]; money: (m: number) => string }) {
   const { colors, scheme } = useTheme();
   const max = Math.max(...items.map((i) => i.totalMinor), 1);
   return (
@@ -123,15 +171,15 @@ function BarsCard({ items, money }: { items: CategoryInsight[]; money: (m: numbe
             <View key={c.key} role="listitem" testID={`insights-bar-${c.key}`} style={{ gap: 6 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
                 <Icon name={categoryIconName(c.icon)} color={color} size={20} />
-                <AppText style={{ flex: 1, fontWeight: '600' }} testID={`insights-bar-name-${c.key}`}>
+                <AppText style={[{ flex: 1, minWidth: 0, fontWeight: '600' }, WRAPS]} testID={`insights-bar-name-${c.key}`}>
                   {c.name}
                 </AppText>
-                <AppText style={{ fontWeight: '700' }} testID={`insights-bar-amount-${c.key}`}>
+                <AppText style={{ fontWeight: '700', fontVariant: ['tabular-nums'], flexShrink: 0 }} testID={`insights-bar-amount-${c.key}`}>
                   {money(c.totalMinor)}
                 </AppText>
               </View>
-              <View style={{ height: 14, borderRadius: 7, backgroundColor: colors.surface2, overflow: 'hidden' }}>
-                <View testID={`insights-bar-fill-${c.key}`} style={{ width: `${pct}%`, height: 14, borderRadius: 7, backgroundColor: color }} />
+              <View style={{ height: 10, borderRadius: 5, backgroundColor: colors.surface2, overflow: 'hidden' }}>
+                <View testID={`insights-bar-fill-${c.key}`} style={{ width: `${pct}%`, height: 10, borderRadius: 5, backgroundColor: color }} />
               </View>
             </View>
           );
@@ -141,10 +189,10 @@ function BarsCard({ items, money }: { items: CategoryInsight[]; money: (m: numbe
   );
 }
 
-function DonutCard({ items, total, money }: { items: CategoryInsight[]; total: string; money: (m: number) => string }) {
+export function DonutCard({ items, total, money, subtitle = "How the trip's total divides between categories." }: { items: CategoryInsight[]; total: string; money: (m: number) => string; subtitle?: string }) {
   const { colors, scheme } = useTheme();
   const { width } = useWindowDimensions();
-  const sideBySide = width >= 760;
+  const sideBySide = width >= 760 && width < 1024; // from 1024 the card sits in a half-width column, so it stacks again
   const tiles = useMemo(() => donutTiles(items.map((i) => i.tenthsOfPercent), TILES), [items]);
   const mid = RING / 2 - THICKNESS / 2; // radius of the ring's centre line
   const arc = (2 * Math.PI * mid) / TILES + 1.5; // tile length along the ring, with a little overlap so no gaps show
@@ -154,12 +202,42 @@ function DonutCard({ items, total, money }: { items: CategoryInsight[]; total: s
       <View style={{ gap: 2 }}>
         <AppText variant="heading">Share of spending</AppText>
         <AppText variant="small" tone="secondary">
-          How the trip&apos;s total divides between categories.
+          {subtitle}
         </AppText>
       </View>
       <View style={{ flexDirection: sideBySide ? 'row' : 'column', alignItems: sideBySide ? 'center' : 'stretch', gap: spacing.lg }}>
         <View style={{ alignItems: 'center' }}>
           <View testID="insights-donut" role="img" aria-label={`Donut chart of spending by category. Total ${total}. ${summary}`} style={{ width: RING, height: RING }}>
+            {Platform.OS === 'web' ? (
+              <View aria-hidden style={{ width: RING, height: RING }}>
+                {createElement(
+                  'svg',
+                  { width: RING, height: RING, viewBox: `0 0 ${RING} ${RING}`, style: { display: 'block' } },
+                  (() => {
+                    const C = 2 * Math.PI * mid;
+                    const gap = items.length > 1 ? 2.5 : 0;
+                    let acc = 0;
+                    return items.map((c) => {
+                      const len = (c.tenthsOfPercent / 1000) * C;
+                      const el = createElement('circle', {
+                        key: c.key,
+                        cx: RING / 2,
+                        cy: RING / 2,
+                        r: mid,
+                        fill: 'none',
+                        stroke: categoryColor(c.key, c.colorIndex, scheme),
+                        strokeWidth: THICKNESS,
+                        strokeDasharray: `${Math.max(len - gap, 0.5)} ${C - Math.max(len - gap, 0.5)}`,
+                        strokeDashoffset: -acc,
+                        transform: `rotate(-90 ${RING / 2} ${RING / 2})`,
+                      });
+                      acc += len;
+                      return el;
+                    });
+                  })(),
+                )}
+              </View>
+            ) : (
             <View aria-hidden style={{ width: RING, height: RING }}>
               {tiles.map((t, i) => {
                 const rad = (t.angle * Math.PI) / 180;
@@ -171,10 +249,10 @@ function DonutCard({ items, total, money }: { items: CategoryInsight[]; total: s
                     key={i}
                     style={{
                       position: 'absolute',
-                      left: cx - THICKNESS / 2,
-                      top: cy - arc / 2,
-                      width: THICKNESS,
-                      height: arc,
+                      left: cx - arc / 2,
+                      top: cy - THICKNESS / 2,
+                      width: arc,
+                      height: THICKNESS,
                       backgroundColor: categoryColor(item.key, item.colorIndex, scheme),
                       transform: [{ rotate: `${t.angle}deg` }],
                     }}
@@ -182,25 +260,31 @@ function DonutCard({ items, total, money }: { items: CategoryInsight[]; total: s
                 );
               })}
             </View>
+            )}
             <View style={{ position: 'absolute', left: THICKNESS, top: THICKNESS, width: RING - THICKNESS * 2, height: RING - THICKNESS * 2, alignItems: 'center', justifyContent: 'center' }}>
               <AppText variant="small" tone="secondary">
                 Total
               </AppText>
-              <AppText variant="heading" testID="insights-donut-total" style={{ fontSize: 18, lineHeight: 24 }}>
+              <AppText variant="heading" testID="insights-donut-total" numberOfLines={1} adjustsFontSizeToFit style={{ fontSize: 18, lineHeight: 24, textAlign: 'center' }}>
                 {total}
               </AppText>
             </View>
           </View>
         </View>
         <View style={{ flex: sideBySide ? 1 : undefined, gap: spacing.sm }} testID="insights-legend" role="list">
-          {items.map((c) => (
-            <View key={c.key} role="listitem" testID={`insights-legend-${c.key}`} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.sm, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
-              <View style={{ width: 14, height: 14, borderRadius: 4, backgroundColor: categoryColor(c.key, c.colorIndex, scheme) }} />
-              <AppText style={{ flex: 1, fontWeight: '600' }} testID={`insights-legend-name-${c.key}`}>
+          {items.map((c, i) => (
+            <View
+              key={c.key}
+              role="listitem"
+              testID={`insights-legend-${c.key}`}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingVertical: spacing.xs, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: colors.border }}
+            >
+              <View aria-hidden style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: categoryColor(c.key, c.colorIndex, scheme) }} />
+              <AppText style={[{ flex: 1, minWidth: 0, fontWeight: '600' }, WRAPS]} testID={`insights-legend-name-${c.key}`}>
                 {c.name}
               </AppText>
-              <AppText testID={`insights-legend-amount-${c.key}`}>{money(c.totalMinor)}</AppText>
-              <AppText tone="secondary" style={{ minWidth: 52, textAlign: 'right' }} testID={`insights-legend-percent-${c.key}`}>
+              <AppText style={{ fontVariant: ['tabular-nums'], flexShrink: 0 }} testID={`insights-legend-amount-${c.key}`}>{money(c.totalMinor)}</AppText>
+              <AppText tone="secondary" style={{ minWidth: 52, textAlign: 'right', fontVariant: ['tabular-nums'], flexShrink: 0 }} testID={`insights-legend-percent-${c.key}`}>
                 {formatTenthsOfPercent(c.tenthsOfPercent)}
               </AppText>
             </View>

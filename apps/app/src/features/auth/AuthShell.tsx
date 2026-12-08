@@ -4,7 +4,7 @@ import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppText } from '../../components/AppText';
 import { Screen } from '../../components/Screen';
-import { TripScene } from '../../components/TripScene';
+import { TripPhoto } from '../../components/TripPhoto';
 import { useTheme } from '../../theme/ThemeProvider';
 import { radius, spacing } from '../../theme/tokens';
 import { Brand, SiteFooter, SiteTopBar } from '../site/SiteParts';
@@ -85,11 +85,11 @@ function WebAuthShell({ title, subtitle, children }: Props) {
               </View>
               <View style={{ flexDirection: 'row', gap: spacing.md, maxWidth: 560 }} testID="auth-collage">
                 <View style={{ flex: 1.4 }}>
-                  <TripScene kind="mountain" height={236} radiusAll={radius.lg} />
+                  <TripPhoto scene="mountain" slug="mountain-1" seed="auth-hero" scrim={false} height={300} radiusAll={radius.lg} />
                 </View>
                 <View style={{ flex: 1, gap: spacing.md }}>
-                  <TripScene kind="coast" height={110} radiusAll={radius.lg} />
-                  <TripScene kind="forest" height={110} radiusAll={radius.lg} />
+                  <TripPhoto scene="lake" slug="lake-1" seed="lake-ui" scrim={false} height={142} radiusAll={radius.lg} />
+                  <TripPhoto scene="forest" slug="waterfall-1" seed="waterfall-ui" scrim={false} height={142} radiusAll={radius.lg} />
                 </View>
               </View>
             </View>
@@ -101,7 +101,7 @@ function WebAuthShell({ title, subtitle, children }: Props) {
             <SiteTopBar showTheme={false} />
             <View style={{ alignItems: 'center', padding: spacing.lg, gap: spacing.lg }}>
               <View style={{ width: '100%', maxWidth: 420 }} testID="auth-compact-visual">
-                <TripScene kind="mountain" height={110} radiusAll={radius.lg} />
+                <TripPhoto scene="mountain" slug="forest-2" seed="mountain-ui" scrim={false} height={110} radiusAll={radius.lg} />
               </View>
               {form}
             </View>

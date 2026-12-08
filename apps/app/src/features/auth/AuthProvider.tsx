@@ -2,6 +2,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { Session } from '@supabase/supabase-js';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Platform } from 'react-native';
+import * as Linking from 'expo-linking';
+import { signInWithGoogle as googleSignIn, type GoogleOutcome } from './googleAuth';
+import { systemAuthBrowser } from './googleBrowser';
 import { supabase, supabaseConfigError } from '../../lib/supabase';
 import {
   signInWithEmail,
@@ -33,6 +36,8 @@ interface AuthContextValue {
   signUp: (input: unknown) => Promise<AuthResult<SignUpOutcome>>;
   signIn: (input: unknown) => Promise<AuthResult<'signed_in'>>;
   signOut: () => Promise<AuthResult<'signed_out'>>;
+  /** Continue with Google (web: leaves the page and returns signed in; phone: system browser). The legal-acceptance gate still applies afterwards. */
+  signInWithGoogle: () => Promise<AuthResult<GoogleOutcome>>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -89,6 +94,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return signInWithEmail(supabase.auth, input);
   }, []);
 
+  const signInWithGoogle = useCallback(async () => {
+    if (!supabase) return NOT_CONFIGURED;
+    return googleSignIn(supabase.auth, { platform: Platform.OS === 'web' ? 'web' : 'native', redirectTo: Linking.createURL('auth-callback'), browser: Platform.OS === 'web' ? null : systemAuthBrowser() });
+  }, []);
+
   const signOut = useCallback(async () => {
     if (!supabase) return NOT_CONFIGURED;
     const result = await signOutThisDevice(supabase.auth);
@@ -96,7 +106,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return result;
   }, [queryClient]);
 
-  const value = useMemo(() => ({ state, signUp, signIn, signOut }), [state, signUp, signIn, signOut]);
+  const value = useMemo(() => ({ state, signUp, signIn, signOut, signInWithGoogle }), [state, signUp, signIn, signOut, signInWithGoogle]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

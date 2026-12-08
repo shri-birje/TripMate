@@ -8,6 +8,7 @@ import { Card } from '../../../../../../components/Card';
 import { useUserId } from '../../../../../../features/auth/AuthProvider';
 import { ExpenseForm } from '../../../../../../features/trips/ExpenseForm';
 import { useExpense, useExpenseCategories, useUpdateExpense } from '../../../../../../features/trips/expenseApi';
+import { useTripKind } from '../../../../../../features/trips/tripKindApi';
 import { TripScope } from '../../../../../../features/trips/TripScope';
 
 /**
@@ -81,6 +82,7 @@ function EditSection({ details, initialExpense, categories, refetch }: { details
   const router = useRouter();
   const userId = useUserId();
   const update = useUpdateExpense(trip.id);
+  const soloTrip = useTripKind(details).kind === 'solo';
   const activeIds = details.members.map((m) => m.id);
 
   // What the person started from: the form's initial values AND the version they came from.
@@ -159,6 +161,7 @@ function EditSection({ details, initialExpense, categories, refetch }: { details
         categories={categories}
         categoriesLoading={false}
         initial={base.values}
+        personal={base.expense.scope === 'personal' || soloTrip}
         submitLabel="Save changes"
         busy={update.isPending}
         error={conflict ? null : error}

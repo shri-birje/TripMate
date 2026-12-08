@@ -1,24 +1,24 @@
 import { Link, useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
-import { View } from 'react-native';
-import { SUPPORTED_CURRENCIES, type CurrencyCode, type TripFormValues } from '@tripmate/core';
+import { View, useWindowDimensions } from 'react-native';
+import { defaultTripCurrency, type TripFormValues } from '@tripmate/core';
 import { AppText } from '../../../components/AppText';
 import { Banner } from '../../../components/Banner';
 import { Button } from '../../../components/Button';
 import { Card } from '../../../components/Card';
 import { Screen } from '../../../components/Screen';
-import { SegmentedControl } from '../../../components/SegmentedControl';
 import { useProfile } from '../../../features/profile/profileApi';
+import { sceneFor } from '../../../components/TripScene';
+import { CurrencyPicker } from '../../../features/trips/CurrencyPicker';
 import { TripFormFields } from '../../../features/trips/TripFormFields';
 import { useCreateTrip } from '../../../features/trips/tripApi';
 import { TripError } from '../../../features/trips/tripService';
 import { spacing } from '../../../theme/tokens';
 
-const CURRENCY_OPTIONS = SUPPORTED_CURRENCIES.map((c) => ({ value: c, label: c }));
-
 /** Create a trip. The person who creates it becomes its administrator. */
 export default function NewTripScreen() {
   const router = useRouter();
+  const wide = useWindowDimensions().width >= 760;
   const { data: profile } = useProfile();
   const create = useCreateTrip();
   // Guards against two taps landing before `create.isPending` has re-rendered the button
@@ -32,13 +32,12 @@ export default function NewTripScreen() {
   const [description, setDescription] = useState('');
   const [budget, setBudget] = useState('');
   // Start from the currency chosen in the profile (INR for most people), but let them change it for this trip.
-  const [currencyChoice, setCurrencyChoice] = useState<CurrencyCode | null>(null);
-  const profileCurrency = (SUPPORTED_CURRENCIES as readonly string[]).includes(profile?.preferredCurrency ?? '')
-    ? (profile!.preferredCurrency as CurrencyCode)
-    : 'INR';
-  const currency = currencyChoice ?? profileCurrency;
+  const [currencyChoice, setCurrencyChoice] = useState<string | null>(null);
+  const profileCurrency = defaultTripCurrency(profile?.preferredCurrency);
+  const currency = defaultTripCurrency(profile?.preferredCurrency, currencyChoice);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [coverKey, setCoverKey] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   // The six shared fields are drawn by <TripFormFields>; this maps each one back to its own state.
@@ -53,7 +52,7 @@ export default function NewTripScreen() {
     setFieldErrors({});
     setFormError(null);
     try {
-      await create.mutateAsync({ name, destination, startDate, endDate, description, budget, currency });
+      await create.mutateAsync({ name, destination, startDate, endDate, description, budget, currency, ...(coverKey !== null ? { coverKey } : {}) });
       router.replace('/'); // back to Home, where the new trip now appears
     } catch (e) {
       if (e instanceof TripError) {
@@ -85,19 +84,18 @@ export default function NewTripScreen() {
             {formError}
           </Banner>
         )}
-        <TripFormFields values={values} onChange={(field, value) => setters[field](value)} errors={fieldErrors} currency={currency} />
-        <View style={{ gap: spacing.sm }}>
-          <AppText variant="small" tone="secondary" style={{ fontWeight: '600' }}>
-            Currency
+        <TripFormFields values={values} onChange={(field, value) => setters[field](value)} errors={fieldErrors} currency={currency} cover={{ value: coverKey, onChange: setCoverKey, seed: name || 'new', scene: sceneFor('new', `${destination} ${name}`) }} />
+        <CurrencyPicker label="Trip currency" testID="trip-currency" value={currency} onChange={setCurrencyChoice} defaultCode={profileCurrency} helper="Defaults to your Profile currency. Amounts in this trip all use it." />
+        {fieldErrors.currency && (
+          <AppText variant="small" tone="error">
+            {fieldErrors.currency}
           </AppText>
-          <SegmentedControl label="Currency" testIDPrefix="trip-currency" options={CURRENCY_OPTIONS} value={currency} onChange={setCurrencyChoice} />
-          {fieldErrors.currency && (
-            <AppText variant="small" tone="error">
-              {fieldErrors.currency}
-            </AppText>
-          )}
+        )}
+        <View style={wide ? { flexDirection: 'row', justifyContent: 'flex-end' } : undefined}>
+          <View style={wide ? { minWidth: 200 } : undefined}>
+  <Button testID="create-trip-submit" label="Create trip" onPress={submit} loading={create.isPending} />
+          </View>
         </View>
-        <Button testID="create-trip-submit" label="Create trip" onPress={submit} loading={create.isPending} />
       </Card>
     </Screen>
   );

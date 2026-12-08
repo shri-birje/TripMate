@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { View, type ViewStyle } from 'react-native';
 
-export type IconName = 'home' | 'search' | 'plus' | 'archive' | 'user' | 'gear' | 'back' | 'check' | 'users' | 'split' | 'scale' | 'link' | 'clock' | 'route' | 'sun' | 'moon' | 'bus' | 'bed' | 'utensils' | 'bag' | 'ticket' | 'fuel' | 'dots' | 'tag' | 'chevron' | 'arrowRight' | 'copy' | 'close' | 'bell';
+export type IconName = 'home' | 'search' | 'plus' | 'archive' | 'user' | 'back' | 'check' | 'users' | 'split' | 'scale' | 'link' | 'clock' | 'route' | 'sun' | 'moon' | 'bus' | 'bed' | 'utensils' | 'bag' | 'ticket' | 'fuel' | 'dots' | 'tag' | 'chevron' | 'arrowRight' | 'close' | 'insights' | 'globe' | 'lock' | 'devices';
 
 /**
  * Small line icons drawn from plain shapes (no icon library and no SVG dependency), so they look the same on
@@ -61,22 +61,6 @@ export function Icon({ name, color, size = 24 }: { name: IconName; color: string
         </>
       );
       break;
-    case 'gear':
-      body = (
-        <>
-          {/* eight short square teeth around the outside ... */}
-          {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
-            <View key={deg} style={{ ...abs, ...box, alignItems: 'center', transform: [{ rotate: `${deg}deg` }] }}>
-              <View style={{ width: s * 0.2, height: s * 0.17, marginTop: s * 0.03, borderRadius: 1.5, backgroundColor: color }} />
-            </View>
-          ))}
-          {/* ... a round body drawn as an outline, like the other icons ... */}
-          <View style={{ ...abs, left: s * 0.19, top: s * 0.19, width: s * 0.62, height: s * 0.62, borderRadius: s, borderWidth: sw * 1.4, borderColor: color }} />
-          {/* ... and a clear circular hole in the middle */}
-          <View style={{ ...abs, left: s * 0.39, top: s * 0.39, width: s * 0.22, height: s * 0.22, borderRadius: s, borderWidth: sw, borderColor: color }} />
-        </>
-      );
-      break;
     case 'users':
       body = (
         <>
@@ -121,6 +105,34 @@ export function Icon({ name, color, size = 24 }: { name: IconName; color: string
           <View style={{ ...abs, left: s * 0.1, top: s * 0.1, width: s * 0.8, height: s * 0.8, borderRadius: s, borderWidth: sw, borderColor: color }} />
           <View style={{ ...abs, left: (s - sw) / 2, top: s * 0.28, width: sw, height: s * 0.24, borderRadius: sw, backgroundColor: color }} />
           <View style={{ ...abs, left: s * 0.5, top: (s - sw) / 2 + sw / 2, width: s * 0.2, height: sw, borderRadius: sw, backgroundColor: color }} />
+        </>
+      );
+      break;
+    case 'globe':
+      body = (
+        <>
+          <View style={{ ...abs, left: s * 0.1, top: s * 0.1, width: s * 0.8, height: s * 0.8, borderRadius: s, borderWidth: sw, borderColor: color }} />
+          <View style={{ ...abs, left: s * 0.32, top: s * 0.1, width: s * 0.36, height: s * 0.8, borderRadius: s, borderWidth: sw, borderColor: color }} />
+          <View style={{ ...abs, left: s * 0.12, top: (s - sw) / 2, width: s * 0.76, height: sw, borderRadius: sw, backgroundColor: color }} />
+        </>
+      );
+      break;
+    case 'lock':
+      body = (
+        <>
+          <View style={{ ...abs, left: s * 0.3, top: s * 0.1, width: s * 0.4, height: s * 0.42, borderTopLeftRadius: s, borderTopRightRadius: s, borderTopWidth: sw, borderLeftWidth: sw, borderRightWidth: sw, borderColor: color }} />
+          <View style={{ ...abs, left: s * 0.18, top: s * 0.42, width: s * 0.64, height: s * 0.46, borderRadius: 3, borderWidth: sw, borderColor: color }} />
+          <View style={{ ...abs, left: (s - sw * 1.4) / 2, top: s * 0.56, width: sw * 1.4, height: s * 0.16, borderRadius: sw, backgroundColor: color }} />
+        </>
+      );
+      break;
+    case 'devices':
+      body = (
+        <>
+          {/* a laptop (screen and base) beside a phone */}
+          <View style={{ ...abs, left: s * 0.06, top: s * 0.2, width: s * 0.52, height: s * 0.42, borderRadius: 3, borderWidth: sw, borderColor: color }} />
+          <View style={{ ...abs, left: 0, top: s * 0.72, width: s * 0.64, height: sw, borderRadius: sw, backgroundColor: color }} />
+          <View style={{ ...abs, left: s * 0.7, top: s * 0.34, width: s * 0.26, height: s * 0.46, borderRadius: 3, borderWidth: sw, borderColor: color }} />
         </>
       );
       break;
@@ -234,14 +246,6 @@ export function Icon({ name, color, size = 24 }: { name: IconName; color: string
         </>
       );
       break;
-    case 'copy':
-      body = (
-        <>
-          <View style={{ ...abs, left: s * 0.12, top: s * 0.12, width: s * 0.5, height: s * 0.56, borderRadius: 3, borderWidth: sw, borderColor: color }} />
-          <View style={{ ...abs, left: s * 0.36, top: s * 0.32, width: s * 0.5, height: s * 0.56, borderRadius: 3, borderWidth: sw, borderColor: color }} />
-        </>
-      );
-      break;
     case 'close':
       body = (
         <>
@@ -250,12 +254,12 @@ export function Icon({ name, color, size = 24 }: { name: IconName; color: string
         </>
       );
       break;
-    case 'bell':
+    case 'insights':
       body = (
         <>
-          <View style={{ ...abs, left: s * 0.2, top: s * 0.14, width: s * 0.6, height: s * 0.5, borderTopLeftRadius: s, borderTopRightRadius: s, borderWidth: sw, borderBottomWidth: 0, borderColor: color }} />
-          <View style={{ ...abs, left: s * 0.12, top: s * 0.62, width: s * 0.76, height: sw, borderRadius: sw, backgroundColor: color }} />
-          <View style={{ ...abs, left: s * 0.4, top: s * 0.76, width: s * 0.2, height: s * 0.12, borderBottomLeftRadius: s, borderBottomRightRadius: s, borderWidth: sw, borderTopWidth: 0, borderColor: color }} />
+          <View style={{ ...abs, left: s * 0.14, top: s * 0.5, width: s * 0.2, height: s * 0.36, borderRadius: 2, borderWidth: sw, borderColor: color }} />
+          <View style={{ ...abs, left: s * 0.4, top: s * 0.28, width: s * 0.2, height: s * 0.58, borderRadius: 2, borderWidth: sw, borderColor: color }} />
+          <View style={{ ...abs, left: s * 0.66, top: s * 0.12, width: s * 0.2, height: s * 0.74, borderRadius: 2, borderWidth: sw, borderColor: color }} />
         </>
       );
       break;

@@ -26,8 +26,10 @@ export function Card({
         testID={testID}
         style={{
           padding: spacing.md,
-          gap: spacing.md,
+          gap: spacing.sm + 4,
           borderRadius: radius.lg,
+          borderWidth: 1,
+          borderColor: colors.border,
           backgroundColor: tone === 'strong' ? colors.surface2 : colors.surface,
           borderLeftWidth: accent ? 5 : 0,
           borderLeftColor: colors.primaryText,

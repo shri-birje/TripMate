@@ -85,15 +85,19 @@ export function ExpensesCard({ details, userId }: Props) {
       )}
 
       {totals && (
-        <View style={{ gap: spacing.sm }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
           {add.canAdd ? (
-            <Button testID="expense-add" label="Add expense" onPress={() => router.push(`/trips/${trip.id}/expenses/new`)} />
+            <View style={{ flexGrow: 1, flexBasis: 140 }}>
+              <Button testID="expense-add" label="Add expense" onPress={() => router.push(`/trips/${trip.id}/expenses/new`)} />
+            </View>
           ) : (
             <AppText variant="small" tone="secondary" testID="expense-add-note">
               {add.reason === 'archived' ? 'This trip is archived. Restore it to add expenses.' : 'Only people on the trip can add expenses.'}
             </AppText>
           )}
-          <Button testID="expenses-open" label={totals.count === 0 && !add.canAdd ? 'Open expenses' : 'See expenses and balances'} variant="secondary" onPress={() => router.push(`/trips/${trip.id}/expenses`)} />
+          <View style={{ flexGrow: 1, flexBasis: 140 }}>
+            <Button testID="expenses-open" label={totals.count === 0 && !add.canAdd ? 'Open expenses' : 'View expenses'} variant="secondary" onPress={() => router.push(`/trips/${trip.id}/expenses`)} />
+          </View>
         </View>
       )}
     </Card>

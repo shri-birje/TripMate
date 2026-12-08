@@ -1,15 +1,19 @@
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { View } from 'react-native';
-import { confirmationRoute, countsInBalances, effectiveStatusNote, eventLines, methodLabel, whenLabel, type Repayment, type TripDetails } from '@tripmate/core';
+import { OWNER_ATTESTED_LABEL, OWNER_ATTESTED_NOTE, REVERSAL_REASON_MAX, canOwnerAttest, confirmationRoute, countsInBalances, isOwnerAttested, newReversalId, effectiveStatusNote, eventLines, methodLabel, whenLabel, type Repayment, type TripDetails } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { formatMoney } from '../../lib/format';
 import { useTheme } from '../../theme/ThemeProvider';
-import { radius, spacing } from '../../theme/tokens';
-import { useRepaymentEvents, useRepayments, useReversals } from './repaymentApi';
+import { spacing } from '../../theme/tokens';
+import { useRepaymentEvents, useRepayments, useReverseAttestedRepayment, useReversals } from './repaymentApi';
+import { useTripKind } from './tripKindApi';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { TextField } from '../../components/TextField';
+import { useUserId } from '../auth/AuthProvider';
 import { RepaymentActionBar } from './RepaymentActionBar';
 import { KeyValue, PaymentDirection, RepaymentStatusChip, WRAPS, useNameOf } from './RepaymentParts';
 import { ReversalPanel } from './ReversalPanel';
@@ -24,6 +28,13 @@ export function RepaymentDetail({ details, repaymentId, returnFilter = 'pending'
   const reversals = useReversals(trip.id);
   const events = useRepaymentEvents(trip.id, repaymentId);
   const [notice, setNotice] = useState<string | null>(null);
+  const userId = useUserId();
+  const { collaborated } = useTripKind(details);
+  const undo = useReverseAttestedRepayment(trip.id);
+  const [undoOpen, setUndoOpen] = useState(false);
+  const [undoReason, setUndoReason] = useState('');
+  const [undoError, setUndoError] = useState<string | null>(null);
+  const undoId = useRef(newReversalId()); // ONE id per undo, reused on every retry
   const back = () => router.replace(`/trips/${trip.id}/expenses?tab=repayments&status=${returnFilter}`);
 
   if (repayments.isPending || reversals.isPending) {
@@ -74,6 +85,30 @@ export function RepaymentDetail({ details, repaymentId, returnFilter = 'pending'
   const decisionVerb = r.status === 'confirmed' ? 'Confirmed' : r.status === 'rejected' ? 'Rejected' : 'Cancelled';
   const decisionFor = r.status === 'cancelled' ? r.fromMemberId : r.toMemberId;
   const lines = events.data ? eventLines(events.data, name) : null;
+  const attested = isOwnerAttested(r);
+  const reversed = reversals.data.some((v) => v.repaymentId === r.id && v.status === 'applied');
+  const hasReversal = reversals.data.some((v) => v.repaymentId === r.id && (v.status === 'applied' || v.status === 'requested' || v.status === 'override_proposed'));
+  const canUndo = attested && r.status === 'confirmed' && !hasReversal && canOwnerAttest(details, userId, collaborated);
+  function doUndo() {
+    const reason = undoReason.trim();
+    if (reason === '') return setUndoError('Please say why, in a few words.');
+    setUndoError(null);
+    undo.mutate(
+      { reversalId: undoId.current, repaymentId: r!.id, reason },
+      {
+        onSuccess: () => {
+          setUndoOpen(false);
+          setUndoReason('');
+          undoId.current = newReversalId();
+          setNotice('Undone. It no longer counts in the balances. The original stays in the history.');
+        },
+        onError: (e) => {
+          setUndoError(e.message);
+          if (e.kind === 'taken') undoId.current = newReversalId();
+        },
+      },
+    );
+  }
   const route = confirmationRoute(details, { from: r.fromMemberId, to: r.toMemberId, createdBy: r.createdBy });
 
   return (
@@ -88,6 +123,16 @@ export function RepaymentDetail({ details, repaymentId, returnFilter = 'pending'
           <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0, gap: 6 }}>
             <PaymentDirection from={name(r.fromMemberId)} to={name(r.toMemberId)} testID="repayment-detail-direction" />
             <RepaymentStatusChip status={r.status} onRow testID="repayment-detail-status" />
+            {reversed && (
+              <AppText variant="small" tone="secondary" style={[{ fontWeight: '700' }, WRAPS]} testID="repayment-detail-reversed">
+                Reversed: no longer counts in the balances
+              </AppText>
+            )}
+            {attested && (
+              <AppText variant="small" tone="brand" style={[{ fontWeight: '700' }, WRAPS]} testID="repayment-detail-attested">
+                {OWNER_ATTESTED_LABEL}
+              </AppText>
+            )}
           </View>
           <AppText variant="title" testID="repayment-detail-amount" style={[{ fontSize: 26, lineHeight: 32 }, WRAPS]}>
             {money}
@@ -108,9 +153,12 @@ export function RepaymentDetail({ details, repaymentId, returnFilter = 'pending'
           {r.decisionNote && <KeyValue label="Reason" value={r.decisionNote} testID="repayment-detail-decision-note" />}
         </View>
 
-        <View style={{ padding: spacing.sm + 2, borderRadius: radius.md, backgroundColor: colors.surface, alignSelf: 'stretch', maxWidth: '100%' }}>
+        <View style={{ gap: 2, paddingTop: spacing.sm + 2, borderTopWidth: 1, borderTopColor: colors.border, alignSelf: 'stretch', maxWidth: '100%' }}>
           <AppText variant="small" tone={counts ? 'ok' : 'secondary'} style={{ fontWeight: '600' }} testID="repayment-detail-effect">
             {counts ? 'Counts in the balances.' : r.status === 'pending' ? "Doesn't count in the balances yet. It counts once it is confirmed." : "Doesn't count in the balances."}
+          </AppText>
+          <AppText variant="small" tone="secondary" testID="repayment-detail-outside">
+            TripMate only records this payment. The money itself moved outside TripMate; TripMate does not transfer or process payments.
           </AppText>
           {effect && (
             <AppText variant="small" tone="secondary" testID="repayment-detail-effect-note">
@@ -124,15 +172,37 @@ export function RepaymentDetail({ details, repaymentId, returnFilter = 'pending'
             {route.message ?? ''}
           </Banner>
         )}
+        {attested && (
+          <AppText variant="small" tone="secondary" style={WRAPS} testID="repayment-detail-attested-note">
+            {OWNER_ATTESTED_NOTE}
+          </AppText>
+        )}
+        {canUndo && (
+          <Button testID="repayment-undo" label="Undo this settlement" variant="secondary" onPress={() => setUndoOpen(true)} />
+        )}
         <RepaymentActionBar details={details} repayment={r} onDone={setNotice} />
         {trip.status === 'archived' && (
           <AppText variant="small" tone="secondary" testID="repayment-archived-note">
-            This trip is archived. Payments already waiting can still be answered, but new payments, reminders and correction requests can&apos;t be started.
+            This trip is archived. Payments already waiting can still be answered, but new payments and reminders can&apos;t be started.
           </AppText>
         )}
       </Card>
 
       <ReversalPanel details={details} repayment={r} reversals={reversals.data} events={events.data ?? []} onDone={setNotice} nowMs={Date.now()} />
+      <ConfirmDialog
+        animated={false}
+        visible={undoOpen}
+        title="Undo this settlement?"
+        message="It will stop counting in the balances. The original stays in the history as recorded by the trip owner. You can record a new one if you need to."
+        confirmLabel="Undo it"
+        cancelLabel="Keep it"
+        busy={undo.isPending}
+        error={undoError}
+        onConfirm={doUndo}
+        onCancel={() => (setUndoOpen(false), setUndoError(null))}
+      >
+        <TextField testID="repayment-undo-reason" label="Why?" value={undoReason} onChangeText={setUndoReason} maxLength={REVERSAL_REASON_MAX} autoCapitalize="sentences" />
+      </ConfirmDialog>
 
       <Card testID="repayment-history">
         <AppText variant="heading">History</AppText>

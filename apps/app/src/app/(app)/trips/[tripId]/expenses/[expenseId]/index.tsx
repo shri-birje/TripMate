@@ -1,6 +1,7 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useRef, useState } from 'react';
-import { View } from 'react-native';
+import { useRef, useState, type ReactNode } from 'react';
+import { View, useWindowDimensions } from 'react-native';
+import { useTheme } from '../../../../../../theme/ThemeProvider';
 import { bpToPercentText, expenseActions, formatDateRange, personLabels, personName, splitMethodLabel, type ExpenseCategory, type StoredExpense, type TripDetails } from '@tripmate/core';
 import { AppText } from '../../../../../../components/AppText';
 import { Banner } from '../../../../../../components/Banner';
@@ -13,7 +14,8 @@ import { ExpenseHistory } from '../../../../../../features/trips/ExpenseHistory'
 import type { ExpenseError } from '../../../../../../features/trips/expenseService';
 import { TripScope } from '../../../../../../features/trips/TripScope';
 import { formatMoney } from '../../../../../../lib/format';
-import { spacing } from '../../../../../../theme/tokens';
+import { SurfaceContext } from '../../../../../../components/Surface';
+import { radius, spacing } from '../../../../../../theme/tokens';
 
 const NOTICES: Record<string, string> = { saved: 'Expense saved.' };
 
@@ -89,6 +91,7 @@ function Detail({ details, expense: e, categoryName, categories, reload, notice:
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(initialNotice);
   const [actionError, setActionError] = useState<ExpenseError | null>(null);
+  const wide = useWindowDimensions().width >= 960;
   const money = (minor: number) => formatMoney(minor, trip.currency);
   /** What was typed for a person under this split (a percentage or a number of shares); nothing extra for equal and exact. */
   const typedValue = (v: number | null): string | undefined =>
@@ -162,50 +165,59 @@ function Detail({ details, expense: e, categoryName, categories, reload, notice:
         </Card>
       )}
 
-      <Card>
-        <AppText variant="title" testID="expense-detail-title">
-          {e.title}
-        </AppText>
-        <AppText variant="heading" testID="expense-detail-amount">
-          {money(e.amountMinor)}
-        </AppText>
-        <Field label="Day" testID="expense-detail-date" value={formatDateRange(e.spentOn, e.spentOn)} />
-        <Field label="Category" testID="expense-detail-category" value={categoryName ?? 'None'} muted={categoryName === null} />
-        {e.notes !== null && <Field label="Notes" testID="expense-detail-notes" value={e.notes} />}
-        <Field label="Split" testID="expense-detail-method" value={splitMethodLabel(e.splitMethod)} />
-        <Field label="Added by" testID="expense-detail-added-by" value={personName(labels, e.createdBy)} />
-      </Card>
-
-      <Card>
-        <AppText variant="heading">Who paid</AppText>
-        <View style={{ gap: spacing.xs }} testID="expense-detail-payers">
-          {e.payers.map((p) => (
-            <Row key={p.memberId} testID={`expense-payer-row-${p.memberId}`} name={personName(labels, p.memberId)} amount={money(p.paidMinor)} />
-          ))}
+      <View style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'flex-start' : 'stretch', gap: wide ? spacing.xl : spacing.md }}>
+        <View style={{ flexGrow: wide ? 1 : 0, flexShrink: wide ? 1 : 0, flexBasis: wide ? 0 : 'auto', minWidth: 0, gap: spacing.md }}>
+          <Group>
+            <AppText variant="heading" testID="expense-detail-title" style={{ flexShrink: 1 }}>
+              {e.title}
+            </AppText>
+            <AppText variant="title" testID="expense-detail-amount" style={{ flexShrink: 1 }}>
+              {money(e.amountMinor)}
+            </AppText>
+            <AppText variant="small" tone="brand" style={{ fontWeight: '600' }} testID="expense-detail-scope">
+              {e.scope === 'personal' ? 'Only me. Only you can see this.' : 'Shared with the trip'}
+            </AppText>
+          </Group>
+          <Group>
+            <Field label="Day" testID="expense-detail-date" value={formatDateRange(e.spentOn, e.spentOn)} />
+            <Field label="Category" testID="expense-detail-category" value={categoryName ?? 'Uncategorized'} muted={categoryName === null} />
+            {e.notes !== null && <Field label="Notes" testID="expense-detail-notes" value={e.notes} />}
+            <Field label="Split" testID="expense-detail-method" value={splitMethodLabel(e.splitMethod)} />
+            <Field label="Added by" testID="expense-detail-added-by" value={personName(labels, e.createdBy)} last />
+          </Group>
         </View>
-      </Card>
-
-      <Card>
-        <AppText variant="heading">How it was split</AppText>
-        <AppText variant="small" tone="secondary" testID="expense-detail-split-note">
-          {splitNote}
-        </AppText>
-        <View style={{ gap: spacing.xs }} testID="expense-detail-shares">
-          {e.shares.map((s) => (
-            <Row key={s.memberId} testID={`expense-share-row-${s.memberId}`} name={personName(labels, s.memberId)} detail={typedValue(s.inputValue)} amount={money(s.shareMinor)} />
-          ))}
+        <View style={{ flexGrow: wide ? 1 : 0, flexShrink: wide ? 1 : 0, flexBasis: wide ? 0 : 'auto', minWidth: 0, gap: spacing.md }}>
+          <Group>
+            <AppText variant="heading">Who paid</AppText>
+            <View testID="expense-detail-payers">
+              {e.payers.map((p, i) => (
+                <Row key={p.memberId} first={i === 0} testID={`expense-payer-row-${p.memberId}`} name={personName(labels, p.memberId)} amount={money(p.paidMinor)} />
+              ))}
+            </View>
+          </Group>
+          <Group>
+            <AppText variant="heading">How it was split</AppText>
+            <AppText variant="small" tone="secondary" testID="expense-detail-split-note">
+              {splitNote}
+            </AppText>
+            <View testID="expense-detail-shares">
+              {e.shares.map((s, i) => (
+                <Row key={s.memberId} first={i === 0} testID={`expense-share-row-${s.memberId}`} name={personName(labels, s.memberId)} detail={typedValue(s.inputValue)} amount={money(s.shareMinor)} />
+              ))}
+            </View>
+          </Group>
         </View>
-      </Card>
+      </View>
 
       <ExpenseHistory details={details} expenseId={e.id} categories={categories} />
 
       {(actions.canEdit || actions.canDelete || actions.canRestore) && (
-        <Card>
+        <Group>
           <AppText variant="heading">Manage</AppText>
           {actions.canEdit && <Button testID="expense-edit" label="Edit expense" disabled={busy} onPress={() => router.push(`/trips/${trip.id}/expenses/${e.id}/edit`)} />}
           {actions.canRestore && <Button testID="expense-restore" label="Restore expense" loading={restore.isPending} disabled={busy} onPress={doRestore} />}
           {actions.canDelete && <Button testID="expense-delete" label="Delete expense" variant="secondary" disabled={busy} onPress={() => { setDialogError(null); setActionError(null); setNotice(null); setPending('delete'); }} />}
-        </Card>
+        </Group>
       )}
       {actions.reason === 'archived' && (
         <AppText variant="small" tone="secondary" testID="expense-readonly-note">
@@ -233,23 +245,35 @@ function Detail({ details, expense: e, categoryName, categories, reload, notice:
   );
 }
 
-function Field({ label, value, testID, muted = false }: { label: string; value: string; testID: string; muted?: boolean }) {
+/** One white grouped surface; its children keep their natural height, so nothing can be squeezed under a neighbour. */
+function Group({ children }: { children: ReactNode }) {
+  const { colors } = useTheme();
   return (
-    <View style={{ gap: 2 }}>
+    <SurfaceContext.Provider value="surface">
+      <View style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg, padding: spacing.md, gap: spacing.sm, flexShrink: 0 }}>{children}</View>
+    </SurfaceContext.Provider>
+  );
+}
+
+function Field({ label, value, testID, muted = false, last = false }: { label: string; value: string; testID: string; muted?: boolean; last?: boolean }) {
+  const { colors } = useTheme();
+  return (
+    <View style={{ gap: 2, paddingBottom: last ? 0 : spacing.sm, borderBottomWidth: last ? 0 : 1, borderBottomColor: colors.border, flexShrink: 0 }}>
       <AppText variant="small" tone="secondary" style={{ fontWeight: '600' }}>
         {label}
       </AppText>
-      <AppText tone={muted ? 'secondary' : 'primary'} testID={testID}>
+      <AppText tone={muted ? 'secondary' : 'primary'} testID={testID} style={{ flexShrink: 0 }}>
         {value}
       </AppText>
     </View>
   );
 }
 
-function Row({ name, amount, testID, detail }: { name: string; amount: string; testID: string; detail?: string | undefined }) {
+function Row({ name, amount, testID, detail, first }: { name: string; amount: string; testID: string; detail?: string | undefined; first: boolean }) {
+  const { colors } = useTheme();
   return (
-    <View testID={testID} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md }}>
-      <View style={{ flex: 1 }}>
+    <View testID={testID} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md, paddingVertical: spacing.sm, borderTopWidth: first ? 0 : 1, borderTopColor: colors.border }}>
+      <View style={{ flex: 1, minWidth: 0 }}>
         <AppText>{name}</AppText>
         {detail ? (
           <AppText variant="small" tone="secondary">
@@ -257,7 +281,7 @@ function Row({ name, amount, testID, detail }: { name: string; amount: string; t
           </AppText>
         ) : null}
       </View>
-      <AppText style={{ fontWeight: '600' }}>{amount}</AppText>
+      <AppText style={{ fontWeight: '600', textAlign: 'right', flexShrink: 0, maxWidth: '45%' }}>{amount}</AppText>
     </View>
   );
 }

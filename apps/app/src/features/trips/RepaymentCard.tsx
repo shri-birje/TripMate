@@ -1,12 +1,12 @@
 import { useRouter } from 'expo-router';
 import { Pressable, View } from 'react-native';
-import { effectiveStatusNote, methodLabel, whenLabel, type Repayment, type RepaymentReversal, type TripDetails } from '@tripmate/core';
+import { OWNER_ATTESTED_LABEL, effectiveStatusNote, isOwnerAttested, methodLabel, whenLabel, type Repayment, type RepaymentReversal, type TripDetails } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Icon } from '../../components/Icon';
 import { SurfaceContext } from '../../components/Surface';
 import { formatMoney } from '../../lib/format';
 import { useTheme } from '../../theme/ThemeProvider';
-import { radius, spacing } from '../../theme/tokens';
+import { spacing } from '../../theme/tokens';
 import { PaymentDirection, RepaymentStatusChip, ReversalStatusChip, WRAPS, useNameOf } from './RepaymentParts';
 
 /**
@@ -47,15 +47,25 @@ export function RepaymentCard({
         onPress={() => router.push(`/trips/${details.trip.id}/repayments/${r.id}${returnFilter ? `?status=${returnFilter}` : ''}`)}
         role="link"
         aria-label={`${name(r.fromMemberId)} paid ${name(r.toMemberId)} ${money}, ${r.status}${needsAction ? ', needs your response' : ''}`}
-        style={({ pressed }) => ({ alignSelf: 'stretch', maxWidth: '100%', gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, backgroundColor: onRow ? colors.surface2 : colors.surface, opacity: pressed ? 0.85 : 1 })}
+        style={({ pressed }) => ({ alignSelf: 'stretch', maxWidth: '100%', gap: spacing.sm, paddingVertical: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.border, minHeight: 44, opacity: pressed ? 0.85 : 1 })}
       >
-        {/* status and amount: a wrapping row, so on a narrow screen the amount drops under the status instead of leaving the card */}
+        {/* status and amount: a wrapping row, so on a narrow screen or with large text the amount drops under the status instead of leaving the card */}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: spacing.md, rowGap: spacing.xs }}>
           <RepaymentStatusChip status={r.status} onRow={onRow} testID={`repayment-status-${r.id}`} />
-          <AppText variant="heading" style={[{ fontSize: 18, lineHeight: 24 }, WRAPS]} testID={`repayment-amount-${r.id}`}>
+          <AppText variant="heading" style={[{ fontSize: 18, lineHeight: 24, fontVariant: ['tabular-nums'] }, WRAPS]} testID={`repayment-amount-${r.id}`}>
             {money}
           </AppText>
         </View>
+        {r.status === 'confirmed' && mine.some((v) => v.status === 'applied') && (
+          <AppText variant="small" tone="secondary" style={[{ fontWeight: '700' }, WRAPS]} testID={`repayment-reversed-${r.id}`}>
+            Reversed: no longer counts in the balances
+          </AppText>
+        )}
+        {isOwnerAttested(r) && (
+          <AppText variant="small" tone="brand" style={[{ fontWeight: '700' }, WRAPS]} testID={`repayment-attested-${r.id}`}>
+            {OWNER_ATTESTED_LABEL}
+          </AppText>
+        )}
         {needsAction && (
           <AppText variant="small" tone="brand" style={{ fontWeight: '700' }} testID={`repayment-needs-${r.id}`}>
             Needs your response

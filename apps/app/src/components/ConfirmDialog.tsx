@@ -48,6 +48,8 @@ export function ConfirmDialog({ visible, title, message, confirmLabel, cancelLab
             padding: spacing.lg,
             borderRadius: radius.lg,
             backgroundColor: colors.surface,
+            borderWidth: 1,
+            borderColor: colors.border,
           }}
         >
           <AppText variant="heading" testID="confirm-title">

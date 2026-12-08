@@ -1,7 +1,7 @@
 import { Link, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { View } from 'react-native';
-import { PASSWORD_MIN } from '@tripmate/core';
+import { PASSWORD_MIN, SignUpSchema, validate } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
@@ -9,6 +9,11 @@ import { Card } from '../../components/Card';
 import { TextField } from '../../components/TextField';
 import { useAuth } from '../../features/auth/AuthProvider';
 import { AuthShell } from '../../features/auth/AuthShell';
+import { GoogleButton } from '../../features/auth/GoogleButton';
+import { ConsentChecks, NO_CONSENT, requiredTicked, type ConsentValues } from '../../features/legal/ConsentChecks';
+import { readCurrentVersions, type LegalClient } from '../../features/legal/legalService';
+import { pendingConsent } from '../../lib/pendingConsent';
+import { supabase } from '../../lib/supabase';
 import { spacing } from '../../theme/tokens';
 
 export default function SignUpScreen() {
@@ -21,9 +26,24 @@ export default function SignUpScreen() {
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmationSentTo, setConfirmationSentTo] = useState<string | null>(null);
+  const [consent, setConsent] = useState<ConsentValues>(NO_CONSENT);
+  const [consentError, setConsentError] = useState<string | undefined>(undefined);
+  // the versions in force right now, so what is remembered is exactly what the person was shown
+  const [versions, setVersions] = useState<{ terms: string; privacy: string } | null>(null);
+  useEffect(() => {
+    if (supabase) void readCurrentVersions(supabase as unknown as LegalClient).then(setVersions);
+  }, []);
 
   async function submit() {
     if (busy) return;
+    const consented = requiredTicked(consent);
+    setConsentError(consented ? undefined : 'Please accept the Terms of service and agree to the Privacy notice to create an account.');
+    if (!consented) {
+      // still show the field messages, so one tap tells the person everything that is missing; nothing is sent
+      const v = validate(SignUpSchema, { displayName, email, password });
+      setFieldErrors(v.ok ? {} : v.errors);
+      return;
+    }
     setBusy(true);
     setFormError(null);
     setFieldErrors({});
@@ -38,6 +58,8 @@ export default function SignUpScreen() {
       setConfirmationSentTo(email.trim().toLowerCase());
       setBusy(false);
     }
+    // remember exactly what was ticked, for the first signed-in session (the server records it then; see LegalGate)
+    if (versions) pendingConsent.remember({ terms: versions.terms, privacy: versions.privacy });
     // 'signed_in': the route guard moves the person to the home screen.
   }
 
@@ -63,6 +85,7 @@ export default function SignUpScreen() {
   return (
     <AuthShell title="Create your account" subtitle="Plan trips and split costs with your friends.">
       <Card>
+        <GoogleButton note="With Google you will be asked to accept the Terms of service and the Privacy notice right after signing in." />
         {formError && <Banner kind="error" testID="form-error">{formError}</Banner>}
         <TextField
           testID="displayName"
@@ -102,6 +125,7 @@ export default function SignUpScreen() {
           returnKeyType="go"
           onSubmitEditing={submit}
         />
+        <ConsentChecks value={consent} onChange={(v) => { setConsent(v); setConsentError(undefined); }} error={consentError} />
         <Button testID="submit" label="Create account" onPress={submit} loading={busy} />
       </Card>
 

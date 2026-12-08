@@ -10,14 +10,15 @@ interface Props {
   loading?: boolean;
   disabled?: boolean;
   testID?: string;
+  /** md = 48 (default, forms and main actions), sm = 40 (compact secondary actions; still a comfortable target). */
+  size?: 'md' | 'sm';
 }
 
-export function Button({ label, onPress, variant = 'primary', loading = false, disabled = false, testID }: Props) {
+export function Button({ label, onPress, variant = 'primary', loading = false, disabled = false, testID, size = 'md' }: Props) {
   const { colors } = useTheme();
   const inactive = disabled || loading;
-  // Flat tonal fills (no borders): primary = forest, secondary = sand, ghost = text only.
-  const background = variant === 'primary' ? colors.primary : variant === 'secondary' ? colors.surface2 : 'transparent';
-  const textColor = variant === 'primary' ? colors.onPrimary : variant === 'secondary' ? colors.textPrimary : colors.primary;
+  // Primary = solid lagoon; secondary = outlined on the surface (clearly less prominent); ghost = text only.
+  const textColor = variant === 'primary' ? colors.onPrimary : variant === 'secondary' ? colors.textPrimary : colors.primaryText;
 
   return (
     <Pressable
@@ -28,20 +29,31 @@ export function Button({ label, onPress, variant = 'primary', loading = false, d
       aria-label={label}
       aria-disabled={inactive}
       aria-busy={loading}
-      style={({ pressed }) => ({
-        minHeight: 48, // comfortable touch target
-        paddingHorizontal: spacing.md,
-        borderRadius: radius.md,
-        backgroundColor: background,
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexDirection: 'row',
-        gap: spacing.sm,
-        opacity: inactive ? 0.55 : pressed ? 0.85 : 1,
-      })}
+      style={(state) => {
+        const { pressed } = state;
+        const hovered = (state as { hovered?: boolean }).hovered === true;
+        const solid = variant === 'primary';
+        const background = solid ? colors.primary : variant === 'secondary' ? (hovered || pressed ? colors.surface2 : colors.surface) : hovered || pressed ? colors.surface2 : 'transparent';
+        return {
+          minHeight: size === 'sm' ? 40 : 48, // comfortable touch target
+          paddingHorizontal: size === 'sm' ? spacing.md - 2 : spacing.md + 4,
+          borderRadius: radius.md,
+          backgroundColor: background,
+          borderWidth: variant === 'secondary' ? 1 : 0,
+          borderColor: colors.border,
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexDirection: 'row',
+          gap: spacing.sm,
+          opacity: inactive ? 0.5 : solid && (hovered || pressed) ? 0.9 : 1,
+          transform: [{ scale: pressed && !inactive ? 0.985 : 1 }],
+          // web: eased hover and press (ignored on phones)
+          ...({ transitionProperty: 'background-color, opacity, transform', transitionDuration: '140ms' } as object),
+        };
+      }}
     >
       {loading && <ActivityIndicator color={textColor} />}
-      <Text style={{ color: textColor, fontSize: fontSize.body, fontWeight: '700', fontFamily: fontFamily.body }}>{label}</Text>
+      <Text style={{ color: textColor, fontSize: size === 'sm' ? fontSize.small + 1 : fontSize.body, fontWeight: '600', fontFamily: fontFamily.body }}>{label}</Text>
     </Pressable>
   );
 }

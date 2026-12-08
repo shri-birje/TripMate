@@ -3,7 +3,8 @@ import { Animated, Easing, Pressable, ScrollView, Text, View, type LayoutChangeE
 import { fontFamily } from '../theme/fonts';
 import { duration, useReducedMotion } from '../theme/motion';
 import { useTheme } from '../theme/ThemeProvider';
-import { fontSize, radius } from '../theme/tokens';
+import { radius } from '../theme/tokens';
+import { nextIndexForKey, scrollOffsetToReveal } from '../lib/selectorLogic';
 
 export interface SelectorOption<T extends string> {
   value: T;
@@ -23,7 +24,7 @@ interface Props<T extends string> {
   value: T;
   onChange: (value: T) => void;
   testIDPrefix: string;
-  /** underline = text tabs with a sliding underline; pill = a tonal track with a sliding pill. */
+  /** underline = navigation/period tabs with a sliding underline; pill = a tonal track with a sliding filled pill (data modes). */
   variant: 'underline' | 'pill';
 }
 
@@ -43,15 +44,17 @@ export function HorizontalSelector<T extends string>({ label, options, value, on
   const { colors } = useTheme();
   const reduced = useReducedMotion();
   const pill = variant === 'pill';
+  const itemRefs = useRef<Record<string, { focus?: () => void } | null>>({});
   const scroller = useRef<ScrollViewInstance>(null);
   const scrollX = useRef(0);
   const [viewW, setViewW] = useState(0);
+  const [contentW, setContentW] = useState(0);
   const [boxes, setBoxes] = useState<Record<string, Box>>({});
   const x = useRef(new Animated.Value(0)).current;
   const w = useRef(new Animated.Value(0)).current;
   const placed = useRef(false);
   const target = boxes[value];
-  const textSize = pill ? 14 : options.length >= 4 ? 15 : fontSize.body;
+  const textSize = pill ? (viewW > 0 && viewW < 340 ? 13 : 14) : options.length >= 4 ? 14 : 15;
 
   // slide the indicator
   useEffect(() => {
@@ -71,13 +74,9 @@ export function HorizontalSelector<T extends string>({ label, options, value, on
   // bring the chosen option into view when it is (even partly) outside the visible part of the row
   useEffect(() => {
     if (!target || viewW === 0) return;
-    const margin = 12;
-    const left = scrollX.current;
-    if (target.x < left + margin || target.x + target.width > left + viewW - margin) {
-      const to = Math.max(0, target.x - (viewW - target.width) / 2);
-      scroller.current?.scrollTo({ x: to, animated: !reduced });
-    }
-  }, [target?.x, target?.width, viewW, reduced]); // eslint-disable-line react-hooks/exhaustive-deps
+    const to = scrollOffsetToReveal(target.x, target.width, viewW, scrollX.current, contentW);
+    if (to !== null) scroller.current?.scrollTo({ x: to, animated: !reduced });
+  }, [target?.x, target?.width, viewW, contentW, reduced]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onItemLayout = (v: string) => (e: LayoutChangeEvent) => {
     const { x: ox, width, height } = e.nativeEvent.layout;
@@ -85,6 +84,23 @@ export function HorizontalSelector<T extends string>({ label, options, value, on
       const old = prev[v];
       return old && old.x === ox && old.width === width && old.height === height ? prev : { ...prev, [v]: { x: ox, width, height } };
     });
+  };
+  /** Scroll so a (keyboard-focused) option is fully visible, without moving the selection. */
+  const reveal = (v: string) => {
+    const b = boxes[v];
+    if (!b || viewW === 0 || pill) return;
+    const left = scrollX.current;
+    if (b.x < left) scroller.current?.scrollTo({ x: Math.max(0, b.x - 4), animated: !reduced });
+    else if (b.x + b.width > left + viewW) scroller.current?.scrollTo({ x: b.x + b.width - viewW + 4, animated: !reduced });
+  };
+  const onKey = (i: number) => (e: { key: string; preventDefault?: () => void }) => {
+    if (pill) return;
+    const n = nextIndexForKey(e.key, i, options.length);
+    const o = n === null ? undefined : options[n];
+    if (!o) return;
+    e.preventDefault?.();
+    onChange(o.value);
+    itemRefs.current[o.value]?.focus?.();
   };
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     scrollX.current = e.nativeEvent.contentOffset.x;
@@ -96,21 +112,27 @@ export function HorizontalSelector<T extends string>({ label, options, value, on
       horizontal
       showsHorizontalScrollIndicator={false}
       onScroll={onScroll}
+      onContentSizeChange={(w) => setContentW(w)}
       scrollEventThrottle={16}
       onLayout={(e) => setViewW(e.nativeEvent.layout.width)}
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={{ flexDirection: 'row', minWidth: '100%', gap: pill ? 2 : 0 }}
     >
       {pill && target && <Animated.View pointerEvents="none" style={{ position: 'absolute', left: x, top: 0, width: w, height: target.height, borderRadius: radius.md, backgroundColor: colors.primary }} />}
-      {options.map((o) => {
+      {options.map((o, i) => {
         const selected = o.value === value;
-        const color = pill ? (selected ? colors.onPrimary : colors.textPrimary) : selected ? colors.textPrimary : colors.textSecondary;
+        const color = pill ? (selected ? colors.onPrimary : colors.textPrimary) : selected ? colors.primaryText : colors.textSecondary;
         return (
           <Pressable
             key={o.value}
             testID={`${testIDPrefix}-${o.value}`}
+            ref={(el: unknown) => {
+              itemRefs.current[o.value] = el as { focus?: () => void } | null;
+            }}
+            {...(!pill ? { tabIndex: selected ? 0 : -1, onKeyDown: onKey(i) as never } : {})}
             onPress={() => onChange(o.value)}
             onLayout={onItemLayout(o.value)}
+            onFocus={() => reveal(o.value)}
             role={pill ? 'radio' : 'tab'}
             {...(pill ? { 'aria-checked': selected } : { 'aria-selected': selected })}
             aria-label={o.accessibilityLabel ?? (o.count !== undefined ? `${o.label}, ${o.count}` : o.label)}
@@ -118,7 +140,7 @@ export function HorizontalSelector<T extends string>({ label, options, value, on
               flexGrow: 1,
               flexShrink: 0,
               minHeight: pill ? 44 : 48,
-              paddingHorizontal: pill ? 14 : 16,
+              paddingHorizontal: pill ? (viewW > 0 && viewW < 340 ? 6 : 14) : 12,
               paddingBottom: pill ? 0 : 3,
               alignItems: 'center',
               justifyContent: 'center',
@@ -145,7 +167,7 @@ export function HorizontalSelector<T extends string>({ label, options, value, on
           </Pressable>
         );
       })}
-      {!pill && target && <Animated.View pointerEvents="none" style={{ position: 'absolute', left: x, bottom: 0, width: w, height: 3, borderRadius: 2, backgroundColor: colors.primaryText }} />}
+      {!pill && target && <Animated.View testID={`${testIDPrefix}-indicator`} pointerEvents="none" style={{ position: 'absolute', left: x, bottom: 0, width: w, height: 3, borderRadius: 2, backgroundColor: colors.primaryText }} />}
     </ScrollView>
   );
 
@@ -154,9 +176,9 @@ export function HorizontalSelector<T extends string>({ label, options, value, on
       role={pill ? 'radiogroup' : 'tablist'}
       aria-label={label}
       testID={`${testIDPrefix}-${pill ? 'group' : 'tabs'}`}
-      style={pill ? { alignSelf: 'stretch', padding: 4, borderRadius: radius.md + 4, backgroundColor: colors.surface2 } : { alignSelf: 'stretch' }}
+      style={pill ? { alignSelf: 'stretch', padding: 4, borderRadius: radius.md + 4, backgroundColor: colors.surface2 } : { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'stretch' }}
     >
-      {row}
+      <View style={pill ? undefined : { flex: 1, minWidth: 0 }}>{row}</View>
     </View>
   );
 }

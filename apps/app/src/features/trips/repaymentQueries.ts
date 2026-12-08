@@ -14,12 +14,15 @@ import {
   rejectRepayment,
   remindAboutReversal,
   requestReversal,
+  recordAttestedRepayment,
+  reverseAttestedRepayment,
   respondToReversal,
   withdrawReversal,
   type ChangedReversal,
   type DecidedRepayment,
   type RecordRepaymentVars,
   type RecordedRepayment,
+  type ReverseAttestedVars,
   type RemindedReversal,
   type RepaymentClient,
   type RepaymentRef,
@@ -77,6 +80,8 @@ export interface RepaymentMutations {
   reject: MutationOptions<DecidedRepayment, RepaymentError, Omit<RepaymentRef, 'tripId'> & { reason?: string | null }>;
   cancel: MutationOptions<DecidedRepayment, RepaymentError, Omit<RepaymentRef, 'tripId'>>;
   requestReversal: MutationOptions<RequestedReversal, RepaymentError, Omit<RequestReversalVars, 'tripId'>>;
+  recordAttested: MutationOptions<RecordedRepayment, RepaymentError, Omit<RecordRepaymentVars, 'tripId'>>;
+  reverseAttested: MutationOptions<RequestedReversal, RepaymentError, Omit<ReverseAttestedVars, 'tripId'>>;
   respond: MutationOptions<ChangedReversal, RepaymentError, Omit<ReversalRef, 'tripId'> & { decision: 'acknowledge' | 'decline'; note?: string | null }>;
   withdraw: MutationOptions<ChangedReversal, RepaymentError, Omit<ReversalRef, 'tripId'>>;
   remind: MutationOptions<RemindedReversal, RepaymentError, { reversalId: string }>;
@@ -101,6 +106,8 @@ export function repaymentMutations(client: RepaymentClient, queryClient: QueryCl
     reject: { mutationFn: (v) => rejectRepayment(client, { ...v, tripId }), onSettled: (_d, _e, v) => refresh(v?.repaymentId) },
     cancel: { mutationFn: (v) => cancelRepayment(client, { ...v, tripId }), onSettled: (_d, _e, v) => refresh(v?.repaymentId) },
     requestReversal: { mutationFn: (v) => requestReversal(client, { ...v, tripId }), onSettled: () => refresh() },
+    recordAttested: { mutationFn: (v) => recordAttestedRepayment(client, { ...v, tripId }), onSettled: () => refresh() },
+    reverseAttested: { mutationFn: (v) => reverseAttestedRepayment(client, { ...v, tripId }), onSettled: () => refresh() },
     respond: { mutationFn: (v) => respondToReversal(client, { ...v, tripId }), onSettled: () => refresh() },
     withdraw: { mutationFn: (v) => withdrawReversal(client, { ...v, tripId }), onSettled: () => refresh() },
     remind: { mutationFn: (v) => remindAboutReversal(client, { ...v, tripId }), onSettled: () => refresh() },

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Animated, Easing, Pressable, View } from 'react-native';
 import type { Scheme } from '../theme/scheme';
+// Kept two-state on purpose: there is no "system" icon, and picking Light or Dark here is an explicit choice (Settings offers System).
 import { useChangeTheme } from '../features/profile/themeSync';
 import { duration, useReducedMotion } from '../theme/motion';
 import { useTheme } from '../theme/ThemeProvider';
@@ -24,10 +25,10 @@ const PAD = 3;
  * `idPrefix` only keeps test ids unique when two switches could be on one screen.
  */
 export function ThemeSwitch({ idPrefix = 'site-theme' }: { idPrefix?: string }) {
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme(); // `scheme` is what is showing, so with System it highlights the resolved Light or Dark
   const theme = useChangeTheme();
   const reduced = useReducedMotion();
-  const index = theme.preference === 'dark' ? 1 : 0;
+  const index = scheme === 'dark' ? 1 : 0;
   const x = useRef(new Animated.Value(index * (SIZE + GAP))).current;
 
   useEffect(() => {
@@ -44,7 +45,7 @@ export function ThemeSwitch({ idPrefix = 'site-theme' }: { idPrefix?: string }) 
         style={{ position: 'absolute', left: PAD, top: PAD, width: SIZE, height: SIZE, borderRadius: radius.md - 3, backgroundColor: colors.primary, transform: [{ translateX: x }] }}
       />
       {OPTIONS.map((o) => {
-        const selected = theme.preference === o.value;
+        const selected = scheme === o.value;
         return (
           <Pressable
             key={o.value}

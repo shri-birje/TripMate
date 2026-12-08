@@ -1,12 +1,14 @@
-import { View } from 'react-native';
+import { useWindowDimensions, View } from 'react-native';
+import { balanceLayout } from './balanceLayout';
 import { balanceKind, personLabels, personName, type TripBalanceLine, type TripDetails } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
-import { Avatar } from '../../components/Avatar';
+import { AvatarImage } from '../../components/AvatarImage';
+import { useMemberAvatarPaths } from '../profile/avatarApi';
 import { Card } from '../../components/Card';
 import { Icon } from '../../components/Icon';
 import { formatMoney } from '../../lib/format';
 import { useTheme } from '../../theme/ThemeProvider';
-import { radius, spacing } from '../../theme/tokens';
+import { spacing } from '../../theme/tokens';
 import { useUserId } from '../auth/AuthProvider';
 import { WRAPS } from './RepaymentParts';
 
@@ -18,8 +20,8 @@ export function Pill({ label, tone, testID }: { label: string; tone: 'neutral' |
   const { colors } = useTheme();
   const color = tone === 'ok' ? colors.statusOkOnSurface : tone === 'error' ? colors.statusErrorOnSurface : colors.textSecondaryOnSurface;
   return (
-    <View testID={testID} style={{ backgroundColor: colors.surface, borderRadius: 999, paddingHorizontal: spacing.sm + 2, paddingVertical: 2 }}>
-      <AppText variant="small" style={{ color, fontWeight: '700', fontSize: 12, lineHeight: 16 }}>
+    <View testID={testID} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 999, paddingHorizontal: spacing.sm, paddingVertical: 1, alignSelf: 'flex-start' }}>
+      <AppText variant="small" style={{ color, fontWeight: '600', fontSize: 12, lineHeight: 16 }}>
         {label}
       </AppText>
     </View>
@@ -35,6 +37,7 @@ export function MemberBalances({ details, lines }: { details: TripDetails; lines
   const userId = useUserId();
   const { trip } = details;
   const labels = personLabels(details);
+  const photos = useMemberAvatarPaths(trip.id);
   const everyoneSettled = lines.every((l) => balanceKind(l) === 'settled');
   const ordered = [...lines].sort((a, b) => {
     const fa = labels.get(a.memberId)?.former ? 1 : 0;
@@ -43,13 +46,24 @@ export function MemberBalances({ details, lines }: { details: TripDetails; lines
   });
   const guestIds = new Set([...details.members, ...details.formerMembers].filter((m) => m.isGuest).map((m) => m.id));
   const meIds = new Set(details.members.filter((m) => m.userId !== null && m.userId === userId).map((m) => m.id));
+  // One layout for every card in the list: it depends on the longest amount, never on a single card's own amount.
+  const { width, fontScale } = useWindowDimensions();
+  const layout = balanceLayout({
+    // page padding + card padding + left status border, roughly
+    availableWidth: Math.min(width, 720) - 2 * (spacing.md + spacing.md) - 2 * (spacing.sm + 2),
+    fontScale,
+    amounts: lines.flatMap((l) => {
+      const k = balanceKind(l);
+      return k === 'settled' ? [] : [formatMoney(k === 'owed' ? l.netMinor : -l.netMinor, trip.currency)];
+    }),
+  });
 
   return (
     <Card testID="balances-card">
       <View style={{ gap: 2 }}>
         <AppText variant="heading">Who owes whom</AppText>
         <AppText variant="small" tone="secondary" testID="balances-note">
-          Each balance adds up every expense on the trip: what a person paid, minus their share.
+          Paid minus share, adjusted by confirmed repayments. Pending, rejected and cancelled payments don't count. TripMate only records repayments made outside TripMate; it never processes payments.
         </AppText>
       </View>
       {everyoneSettled && (
@@ -57,45 +71,58 @@ export function MemberBalances({ details, lines }: { details: TripDetails; lines
           {lines.length > 0 && expenseLinesExist(lines) ? 'Everyone is settled.' : 'Nobody owes anything yet.'}
         </AppText>
       )}
-      <View style={{ gap: spacing.sm }} testID="balances-list">
+      <View style={{ gap: 0 }} testID="balances-list">
         {ordered.map((l) => {
           const kind = balanceKind(l);
           const name = personName(labels, l.memberId);
           const amountColor = kind === 'owed' ? colors.statusOkOnSurface : kind === 'owes' ? colors.statusErrorOnSurface : colors.textSecondaryOnSurface;
           const status = kind === 'owed' ? 'Is owed' : kind === 'owes' ? 'Owes' : 'Settled';
           const amount = kind === 'owed' ? formatMoney(l.netMinor, trip.currency) : kind === 'owes' ? formatMoney(-l.netMinor, trip.currency) : null;
+          const stacked = layout === 'stacked';
+          const statusBlock = (
+            <View style={stacked ? { gap: 2, minWidth: 0, alignItems: 'flex-start' } : { alignItems: 'flex-end', gap: 2, flexShrink: 0 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <View aria-hidden style={{ width: 24, height: 24, alignItems: 'center', justifyContent: 'center' }}>
+                  <View style={{ transform: [{ rotate: kind === 'owed' ? '135deg' : kind === 'owes' ? '-45deg' : '0deg' }] }}>
+                    <Icon name={kind === 'settled' ? 'check' : 'arrowRight'} color={amountColor} size={16} />
+                  </View>
+                </View>
+                <AppText testID={`balance-status-${l.memberId}`} variant="small" style={{ color: amountColor, fontWeight: '700' }}>
+                  {status}
+                </AppText>
+              </View>
+              {amount !== null && (
+                <AppText testID={`balance-amount-${l.memberId}`} variant="heading" style={[{ color: amountColor, fontVariant: ['tabular-nums'], fontSize: 18, lineHeight: 24, textAlign: stacked ? 'left' : 'right' }, stacked ? WRAPS : { flexShrink: 0 }]}>
+                  {amount}
+                </AppText>
+              )}
+            </View>
+          );
           return (
             <View
               key={l.memberId}
               testID={`balance-${l.memberId}`}
-              style={{ gap: spacing.sm, alignSelf: 'stretch', maxWidth: '100%', padding: spacing.sm + 2, borderRadius: radius.md, backgroundColor: colors.surface2, borderLeftWidth: 4, borderLeftColor: amountColor }}
+              style={{ gap: spacing.sm, alignSelf: 'stretch', maxWidth: '100%', paddingVertical: spacing.sm + 2, borderTopWidth: l.memberId === ordered[0]?.memberId ? 0 : 1, borderTopColor: colors.border }}
             >
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.sm + 2, rowGap: spacing.xs }}>
-                <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 170, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2 }}>
-                <Avatar name={labels.get(l.memberId)?.name ?? null} size={40} />
-                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                  <AppText testID={`balance-name-${l.memberId}`} style={[{ fontWeight: '700' }, WRAPS]}>
-                    {name}
-                  </AppText>
-                  {(meIds.has(l.memberId) || guestIds.has(l.memberId)) && (
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-                      {meIds.has(l.memberId) && <Pill label="You" tone="neutral" />}
-                      {guestIds.has(l.memberId) && <Pill label="Guest" tone="neutral" />}
-                    </View>
-                  )}
-                </View>
-                </View>
-                <View style={{ alignItems: 'flex-end', gap: 2, flexShrink: 1, marginLeft: 'auto' }}>
-                  <AppText testID={`balance-status-${l.memberId}`} variant="small" style={{ color: amountColor, fontWeight: '700' }}>
-                    {status}
-                  </AppText>
-                  {amount !== null && (
-                    <AppText testID={`balance-amount-${l.memberId}`} variant="heading" style={[{ color: amountColor, fontSize: 18, lineHeight: 24 }, WRAPS]}>
-                      {amount}
+              <View style={{ flexDirection: 'row', alignItems: 'center', columnGap: spacing.sm + 2 }}>
+                {/* identity: same avatar size and the same minimum height on every card, so rows line up */}
+                <View style={{ flex: 1, minWidth: 0, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2 }}>
+                  <AvatarImage name={labels.get(l.memberId)?.name ?? null} path={photos.data?.get(l.memberId) ?? null} size={40} />
+                  <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                    <AppText testID={`balance-name-${l.memberId}`} style={[{ fontWeight: '700' }, WRAPS]}>
+                      {name}
                     </AppText>
-                  )}
+                    {(meIds.has(l.memberId) || guestIds.has(l.memberId)) && (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                        {meIds.has(l.memberId) && <Pill label="You" tone="neutral" />}
+                        {guestIds.has(l.memberId) && <Pill label="Guest" tone="neutral" />}
+                      </View>
+                    )}
+                  </View>
                 </View>
+                {!stacked && statusBlock}
               </View>
+              {stacked && statusBlock}
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.md }} testID={`balance-detail-${l.memberId}`}>
                 <AppText variant="small" tone="secondary" testID={`balance-paid-${l.memberId}`}>
                   {`Paid ${formatMoney(l.paidMinor, trip.currency)}`}

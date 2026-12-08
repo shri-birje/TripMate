@@ -26,20 +26,20 @@ export function CheckRow({ label, checked, onToggle, note, disabled = false, tes
       aria-label={label}
       aria-checked={checked}
       aria-disabled={disabled}
-      style={{
+      style={({ pressed }) => ({
         minHeight: 44,
         flexDirection: 'row',
         alignItems: 'center',
         gap: spacing.md,
         paddingVertical: spacing.xs,
-        opacity: disabled ? 0.5 : 1,
-      }}
+        opacity: disabled ? 0.5 : pressed ? 0.8 : 1,
+      })}
     >
       <View
         style={{
           width: 24,
           height: 24,
-          borderRadius: radius.md / 2,
+          borderRadius: radius.md / 2 + 1,
           borderWidth: 1.5,
           borderColor: checked ? colors.primary : quiet,
           backgroundColor: checked ? colors.primary : 'transparent',

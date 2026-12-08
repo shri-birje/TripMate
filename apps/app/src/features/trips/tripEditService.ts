@@ -97,6 +97,8 @@ export interface UpdateTripVars {
   /** The trip's own currency (never changed; only used so the shared rules can check the form). */
   currency: string;
   form: TripFormValues;
+  /** undefined = leave the cover unchanged; null = back to automatic; a key = set it. */
+  coverKey?: string | null;
 }
 
 export async function updateTrip(client: TripEditClient, vars: UpdateTripVars): Promise<Trip> {
@@ -108,7 +110,7 @@ export async function updateTrip(client: TripEditClient, vars: UpdateTripVars): 
 
   let reply: Awaited<ReturnType<TripEditClient['rpc']>>;
   try {
-    reply = await client.rpc('update_trip', updateTripRpcArgs(vars.tripId, vars.expectedVersion, v.data));
+    reply = await client.rpc('update_trip', updateTripRpcArgs(vars.tripId, vars.expectedVersion, { ...v.data, coverKey: vars.coverKey } as typeof v.data));
   } catch (e) {
     throw fromThrown(e);
   }

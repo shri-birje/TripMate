@@ -8,6 +8,7 @@ import { Card } from '../../components/Card';
 import { TextField } from '../../components/TextField';
 import { useAuth } from '../../features/auth/AuthProvider';
 import { AuthShell } from '../../features/auth/AuthShell';
+import { GoogleButton } from '../../features/auth/GoogleButton';
 import { spacing } from '../../theme/tokens';
 
 export default function SignInScreen() {
@@ -35,6 +36,7 @@ export default function SignInScreen() {
   return (
     <AuthShell title="Welcome back" subtitle="Sign in to see your trips." nativeTitle="TripMate" nativeSubtitle="Welcome back. Sign in to see your trips.">
       <Card>
+        <GoogleButton />
         {formError && <Banner kind="error" testID="form-error">{formError}</Banner>}
         <TextField
           testID="email"

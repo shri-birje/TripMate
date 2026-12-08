@@ -91,7 +91,9 @@ export type RepaymentFunction =
   | 'withdraw_reversal'
   | 'remind_reversal'
   | 'propose_override'
-  | 'decide_override';
+  | 'decide_override'
+  | 'create_attested_repayment'
+  | 'reverse_attested_repayment';
 
 export interface RepaymentClient {
   rpc(fn: RepaymentFunction, args: Record<string, unknown>): Reply<unknown>;
@@ -101,9 +103,9 @@ export interface RepaymentClient {
 }
 
 /** Exactly what is asked of each table. No "*": a column added later can never reach a screen by accident. */
-export const REPAYMENT_COLUMNS = 'id, trip_id, from_member_id, to_member_id, amount_minor, method, note, status, created_by, created_at, decided_by, decided_at, decision_note, version';
+export const REPAYMENT_COLUMNS = 'id, trip_id, from_member_id, to_member_id, amount_minor, method, note, status, created_by, created_at, decided_by, decided_at, decision_note, confirmation_basis, version';
 export const REVERSAL_COLUMNS =
-  'id, trip_id, repayment_id, status, requested_by, requested_for, requested_at, reason, override_proposed_by, override_category, override_reason, override_proposed_at, decided_by, decided_at, decision_note, is_override, version';
+  'id, trip_id, repayment_id, status, requested_by, requested_for, requested_at, reason, override_proposed_by, override_category, override_reason, override_proposed_at, decided_by, decided_at, decision_note, is_override, owner_applied, version';
 export const REPAYMENT_EVENT_COLUMNS = 'id, repayment_id, reversal_id, action, from_status, to_status, actor_member_id, represented_member_id, reason, acted_at';
 
 export type RepaymentErrorKind =
@@ -130,6 +132,7 @@ export type RepaymentErrorKind =
   | 'member_inactive' // someone involved has left the trip
   | 'archived' // the trip is archived (new items and reminders are refused; open ones can still be answered)
   | 'former_member' // the change would leave someone who left the trip with a balance (rule I-1)
+  | 'attestation_unavailable' // the trip owner's own record is no longer available (a second person has joined, or the trip is archived)
   | 'state' // not possible in the current state
   | 'unavailable' // not on the trip / no such trip: the single combined answer
   | 'auth' // sign in again
@@ -161,6 +164,7 @@ export const REPAYMENT_MESSAGES: Record<RepaymentErrorKind, string> = {
   member_inactive: "Someone involved has left the trip, so a payment between them can't be recorded.",
   archived: "This trip is archived. New payments, reminders and corrections can't be started, but ones already open can still be answered.",
   former_member: "This would leave someone who has left the trip with an unsettled balance, so it can't be done.",
+  attestation_unavailable: "This trip now has more than one person with an account (or is archived), so the owner can't record or undo payments alone any more. Payments are confirmed by the person who was paid.",
   state: "This can't be done in the current state of the payment.",
   unavailable: UNAVAILABLE_MESSAGE,
   auth: 'Please sign in again to continue.',
@@ -193,6 +197,7 @@ function toError(error: PgError): RepaymentError {
   const text = error.message ?? '';
   if (text.includes('trip_not_found')) return E('unavailable');
   if (text.includes('trip_archived')) return E('archived');
+  if (text.includes('attestation_not_available')) return E('attestation_unavailable');
   if (text.includes('party_cannot_act')) return E('party_cannot_act');
   if (text.includes('not_admin')) return E('not_admin');
   if (text.includes('not_allowed')) return E('not_allowed');
@@ -365,6 +370,43 @@ export async function recordRepayment(client: RepaymentClient, vars: RecordRepay
   const note = cleanNote(vars.note);
   return repaymentResult(
     (await rpc(client, 'create_repayment', createRepaymentRpcArgs(vars.tripId, lower(vars.repaymentId), lower(vars.fromMemberId), lower(vars.toMemberId), vars.amountMinor, vars.method, note)))[0],
+    'created',
+  );
+}
+
+/**
+ * Records "X paid Y" as the TRIP OWNER, in one step, on a trip where the owner is the only person with an account (owner-to-guest,
+ * guest-to-owner or guest-to-guest). It counts at once and is ALWAYS labelled as recorded by the owner, never as confirmed by the other
+ * person. The database decides whether it is allowed (migration #16). Safe to retry with the same id.
+ */
+export async function recordAttestedRepayment(client: RepaymentClient, vars: RecordRepaymentVars): Promise<RecordedRepayment> {
+  if (!isValidTripId(vars.tripId)) throw badTrip();
+  checkIds(vars.repaymentId, vars.fromMemberId, vars.toMemberId);
+  const message = checkRepaymentInput({ amountMinor: vars.amountMinor, method: vars.method, note: vars.note, fromMemberId: vars.fromMemberId, toMemberId: vars.toMemberId });
+  if (message !== null) throw new RepaymentError('invalid', message);
+  const note = cleanNote(vars.note);
+  return repaymentResult(
+    (await rpc(client, 'create_attested_repayment', createRepaymentRpcArgs(vars.tripId, lower(vars.repaymentId), lower(vars.fromMemberId), lower(vars.toMemberId), vars.amountMinor, vars.method, note)))[0],
+    'created',
+  );
+}
+
+export interface ReverseAttestedVars {
+  tripId: string;
+  /** ONE id per undo, made when the form opens and reused on every retry. */
+  reversalId: string;
+  repaymentId: string;
+  /** 1 to 200 characters. */
+  reason: string;
+}
+
+/** The owner undoes a payment they recorded alone, with a reason, while the trip is still owner-managed. The original stays in the record. */
+export async function reverseAttestedRepayment(client: RepaymentClient, vars: ReverseAttestedVars): Promise<RequestedReversal> {
+  if (!isValidTripId(vars.tripId)) throw badTrip();
+  checkIds(vars.reversalId, vars.repaymentId);
+  const reason = requiredReason(vars.reason, 1);
+  return reversalResult(
+    (await rpc(client, 'reverse_attested_repayment', { p_trip_id: vars.tripId, p_repayment_id: lower(vars.repaymentId), p_reversal_id: lower(vars.reversalId), p_reason: reason }))[0],
     'created',
   );
 }

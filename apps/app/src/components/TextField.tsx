@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type ComponentRef, type ReactNode, type Ref } from 'react';
 import { Pressable, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { fontFamily } from '../theme/fonts';
 import { fontSize, radius, spacing } from '../theme/tokens';
 import { useTheme } from '../theme/ThemeProvider';
 import { AppText } from './AppText';
+import { StatusGlyph } from './Banner';
 import { useSurface } from './Surface';
 import { reportFieldBlur, reportFieldFocus } from '../lib/keyboardNav';
 
@@ -24,7 +25,10 @@ interface Props
     | 'selection'
     | 'onSelectionChange'
     | 'inputMode'
+    | 'autoFocus'
   > {
+  /** Lets a screen focus the field itself (for example Search, which must open the keyboard at once). */
+  inputRef?: Ref<ComponentRef<typeof TextInput>>;
   label: string;
   /** Optional button or icon shown inside the field, after the text (for example a calendar button). */
   trailing?: ReactNode;
@@ -36,7 +40,7 @@ interface Props
   testID?: string;
 }
 
-export function TextField({ label, error, helper, placeholder, secret = false, testID, trailing, ...input }: Props) {
+export function TextField({ label, error, helper, placeholder, secret = false, testID, trailing, inputRef, ...input }: Props) {
   const { colors } = useTheme();
   const [revealed, setRevealed] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -54,13 +58,15 @@ export function TextField({ label, error, helper, placeholder, secret = false, t
           minHeight: 48,
           borderRadius: radius.md,
           // Flat tonal field: no outline, except a clear error ring (an error must not rely on text alone).
-          borderWidth: error || focused ? 2 : 0,
-          borderColor: error ? colors.statusError : colors.primaryText,
-          backgroundColor: onSurface ? colors.surface2 : colors.surface,
+          borderWidth: error || focused ? 2 : 1,
+          borderColor: error ? colors.statusError : focused ? colors.primaryText : colors.border,
+          backgroundColor: input.editable === false ? colors.surface2 : onSurface ? colors.background : colors.surface,
+          opacity: input.editable === false ? 0.6 : 1,
         }}
       >
         <TextInput
           {...input}
+          ref={inputRef}
           testID={testID}
           accessibilityLabel={label}
           placeholder={placeholder}
@@ -95,16 +101,21 @@ export function TextField({ label, error, helper, placeholder, secret = false, t
             role="button"
             aria-label={revealed ? 'Hide password' : 'Show password'}
             hitSlop={8}
-            style={{ paddingHorizontal: spacing.md, minHeight: 46, justifyContent: 'center' }}
+            style={{ paddingHorizontal: spacing.md, minHeight: 46, minWidth: 44, justifyContent: 'center' }}
           >
             <Text style={{ color: colors.primaryText, fontWeight: '600', fontSize: fontSize.small }}>{revealed ? 'Hide' : 'Show'}</Text>
           </Pressable>
         )}
       </View>
       {error ? (
-        <AppText variant="small" tone="error" aria-live="polite">
-          {error}
-        </AppText>
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: spacing.xs + 2 }} aria-live="polite">
+          <View style={{ paddingTop: 1 }}>
+            <StatusGlyph kind="error" color={colors.statusErrorOnSurface} size={16} />
+          </View>
+          <AppText variant="small" tone="error" style={{ flex: 1 }}>
+            {error}
+          </AppText>
+        </View>
       ) : helper ? (
         <AppText variant="small" tone="secondary">
           {helper}

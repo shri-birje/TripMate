@@ -8,7 +8,8 @@ import { Button } from '../../../../components/Button';
 import { Card } from '../../../../components/Card';
 import { ConfirmDialog } from '../../../../components/ConfirmDialog';
 import { Screen } from '../../../../components/Screen';
-import { TripScene, sceneFor } from '../../../../components/TripScene';
+import { sceneFor } from '../../../../components/TripScene';
+import { TripPhoto } from '../../../../components/TripPhoto';
 import { useUserId } from '../../../../features/auth/AuthProvider';
 import { ExpensesCard } from '../../../../features/trips/ExpensesCard';
 import { PeopleCard } from '../../../../features/trips/PeopleCard';
@@ -16,8 +17,11 @@ import { PhaseBadge } from '../../../../features/trips/PhaseBadge';
 import { useTripDetails } from '../../../../features/trips/tripDetailsApi';
 import { useSetTripArchived } from '../../../../features/trips/tripEditApi';
 import { TripEditError } from '../../../../features/trips/tripEditService';
+import { isCoverKey } from '../../../../lib/photoCatalog';
 import { formatMoney } from '../../../../lib/format';
 import { todayIso } from '../../../../lib/today';
+import { useLayoutMode } from '../../../../lib/useLayoutMode';
+import { useTheme } from '../../../../theme/ThemeProvider';
 import { radius, spacing } from '../../../../theme/tokens';
 
 /**
@@ -82,6 +86,8 @@ type Pending = 'archive' | 'restore' | null;
 function Details({ details, reload }: { details: TripDetails; reload: () => void }) {
   const { trip, lengthDays } = details;
   const router = useRouter();
+  const { colors } = useTheme();
+  const mode = useLayoutMode();
   const userId = useUserId();
   // "Today" and the trip's dates are both plain calendar days, so this comparison has no time-zone surprises.
   const phase = tripPhase(trip.startDate, trip.endDate, todayIso());
@@ -133,15 +139,50 @@ function Details({ details, reload }: { details: TripDetails; reload: () => void
 
   return (
     <>
-      <TripScene kind={sceneFor(trip.id, `${trip.destination} ${trip.name}`)} height={150} radiusAll={radius.lg} />
-      <View style={{ gap: spacing.sm }}>
-        <AppText variant="title" testID="trip-title">
-          {trip.name}
-        </AppText>
-        <AppText tone="secondary" testID="trip-destination">
-          {trip.destination}
-        </AppText>
-        <PhaseBadge phase={phase} />
+      <TripPhoto scene={sceneFor(trip.id, `${trip.destination} ${trip.name}`)} seed={trip.id} slug={isCoverKey(trip.coverKey) ? trip.coverKey : undefined} height={mode === 'desktop' ? 230 : 156} radiusAll={radius.lg} testID="trip-cover">
+        <View style={{ position: 'absolute', left: spacing.md, top: spacing.md - 4 }}>
+          <PhaseBadge phase={phase} />
+        </View>
+      </TripPhoto>
+      {/* One overview surface: name, place, dates and the compact trip actions belong together. It overlaps the photo's lower edge. */}
+      <View style={{ marginTop: -spacing.lg }}>
+        <Card>
+          <View style={{ gap: 2 }}>
+            <AppText variant="title" testID="trip-title" style={{ fontSize: 22, lineHeight: 28 }}>
+              {trip.name}
+            </AppText>
+            <AppText tone="secondary" testID="trip-destination">
+              {trip.destination}
+            </AppText>
+          </View>
+          <View style={{ height: 1, backgroundColor: colors.border }} />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spacing.sm, rowGap: 2 }}>
+            <AppText style={{ fontWeight: '600' }} testID="trip-dates">
+              {formatDateRange(trip.startDate, trip.endDate)}
+            </AppText>
+            {lengthDays !== null && (
+              <AppText variant="small" tone="secondary" testID="trip-length">
+                {`· ${daysLabel(lengthDays)}`}
+              </AppText>
+            )}
+          </View>
+          {isAdmin ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+              {!archived ? (
+                <>
+                  <Button testID="trip-edit" label="Edit trip" variant="secondary" size="sm" onPress={() => router.push(`/trips/${trip.id}/edit`)} />
+                  <Button testID="trip-archive" label="Archive trip" variant="ghost" size="sm" onPress={() => openDialog('archive')} />
+                </>
+              ) : (
+                <Button testID="trip-restore" label="Restore trip" variant="secondary" size="sm" onPress={() => openDialog('restore')} />
+              )}
+            </View>
+          ) : (
+            <AppText variant="small" tone="secondary" testID="trip-members-note">
+              Only trip admins can edit, archive or restore this trip.
+            </AppText>
+          )}
+        </Card>
       </View>
 
       {archived && (
@@ -165,46 +206,24 @@ function Details({ details, reload }: { details: TripDetails; reload: () => void
         </Card>
       )}
 
-      {isAdmin ? (
-        <Card>
-          <AppText variant="heading">Manage trip</AppText>
-          {!archived ? (
-            <>
-              <Button testID="trip-edit" label="Edit trip" onPress={() => router.push(`/trips/${trip.id}/edit`)} />
-              <Button testID="trip-archive" label="Archive trip" variant="secondary" onPress={() => openDialog('archive')} />
-            </>
-          ) : (
-            <Button testID="trip-restore" label="Restore trip" onPress={() => openDialog('restore')} />
-          )}
-        </Card>
-      ) : (
-        <AppText variant="small" tone="secondary" testID="trip-members-note">
-          Only trip admins can edit, archive or restore this trip.
-        </AppText>
-      )}
-
-      <Card>
-        <AppText variant="heading">When</AppText>
-        <AppText testID="trip-dates">{formatDateRange(trip.startDate, trip.endDate)}</AppText>
-        {lengthDays !== null && (
-          <AppText variant="small" tone="secondary" testID="trip-length">
-            {daysLabel(lengthDays)}
-          </AppText>
-        )}
-      </Card>
-
       <ExpensesCard details={details} userId={userId} />
 
       <Card>
         <AppText variant="heading">About</AppText>
         <Field label="Description" testID="trip-description" value={trip.description ?? 'No description'} muted={trip.description === null} />
+        <View style={{ flexDirection: 'row', gap: spacing.md }}>
+        <View style={{ flex: 1 }}>
         <Field
           label="Budget"
           testID="trip-budget"
           value={trip.budgetMinor !== null ? formatMoney(trip.budgetMinor, trip.currency) : 'No budget set'}
           muted={trip.budgetMinor === null}
         />
+        </View>
+        <View style={{ flex: 1 }}>
         <Field label="Currency" testID="trip-currency" value={trip.currency} />
+        </View>
+        </View>
       </Card>
 
       <PeopleCard details={details} userId={userId} reload={reload} onLeft={() => router.replace('/')} />

@@ -89,7 +89,7 @@ export function RepaymentActionBar({ details, repayment: r, onDone, compact = fa
         animated={false}
         visible={dialog === 'confirm'}
         title="Confirm you received this payment?"
-        message={`${name(r.fromMemberId)} says they paid ${name(r.toMemberId)} ${money}.${forName ? ` You are confirming for ${forName}.` : ''} Once confirmed it counts in the balances and can't be edited. If it was a mistake, a correction can be requested later.`}
+        message={`${name(r.fromMemberId)} says they paid ${name(r.toMemberId)} ${money}.${forName ? ` You are confirming for ${forName}.` : ''} Once confirmed it counts in the balances and can't be edited.`}
         confirmLabel="Confirm receipt"
         busy={confirm.isPending}
         error={dialogError}

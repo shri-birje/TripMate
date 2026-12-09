@@ -100,3 +100,8 @@ npx expo start --dev-client --lan --port 8082
 adb shell am start -a android.intent.action.VIEW -d "exp+tripmate://?__expo_url=http%3A%2F%2F<PC Wi-Fi IPv4>%3A8082" com.tripmate.app
 ```
 The app should then log `Running "main"` and show the sign-in screen. A `ClassNotFoundException: expo.modules.splashscreen.SplashScreenManager` line from DevLauncherController is logged but did not stop the app from rendering. The dependency drift (expo 58.0.25 vs ~58.1.1) was not the cause. The first launch also shows Expo's developer-menu introduction; tap Continue.
+
+## Permissions and `expo prebuild`
+The app asks for no camera, microphone or storage permission: profile photos use the system photo picker, which shows only the chosen photo. `app.json` declares this: the `expo-image-picker` plugin has `cameraPermission` and `microphonePermission` set to `false`, and `android.blockedPermissions` lists `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE`. The generated `AndroidManifest.xml` then carries `tools:node="remove"` for all four. Check the built APK with `aapt dump permissions app-debug.apk` (the SDK build-tools): it should list INTERNET, VIBRATE, SYSTEM_ALERT_WINDOW (debug builds only), network-state and biometric entries from other modules, and none of the four above.
+
+`npx expo prebuild --platform android` rewrites `android/app/build.gradle` and `gradle-wrapper.properties`. After every prebuild, re-apply the two local Windows settings from the long-path section above (the short `buildStagingDirectory` and a longer `networkTimeout`), then build.

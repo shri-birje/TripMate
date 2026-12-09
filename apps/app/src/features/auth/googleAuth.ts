@@ -17,7 +17,7 @@ import { addressParams, sameDestination, splitAddress } from './callbackAddress'
 export interface OAuthApi {
   signInWithOAuth(args: {
     provider: 'google';
-    options: { redirectTo: string; skipBrowserRedirect?: boolean };
+    options: { redirectTo: string; skipBrowserRedirect?: boolean; queryParams?: Record<string, string> };
   }): PromiseLike<{ data: { url: string | null }; error: AuthErrorLike | null }>;
   exchangeCodeForSession(code: string): PromiseLike<{ data: { session: unknown | null }; error: AuthErrorLike | null }>;
 }
@@ -51,6 +51,14 @@ export function parseOAuthCallback(returned: string, redirectTo: string): Callba
   return { kind: 'code', code };
 }
 
+/**
+ * Google's own account chooser is shown every time (web and phone), so signing out of TripMate and choosing Continue with Google again lets the
+ * person pick a DIFFERENT Google account instead of being sent straight back to the previous one. `select_account` never asks for a password
+ * (an account that is already signed in to Google is one tap), never signs anyone out of Google and never revokes anything. PKCE, the redirect
+ * address and the exact callback check are unchanged.
+ */
+export const GOOGLE_QUERY_PARAMS = { prompt: 'select_account' } as const;
+
 const FAILED = 'Google sign-in did not finish. Please try again.';
 const UNAVAILABLE = 'Google sign-in is not available in this version of the app. Use email and password, or the website.';
 
@@ -75,7 +83,10 @@ async function runGoogleFlow(
   try {
     const native = opts.platform === 'native';
     if (native && !opts.browser) return { ok: false, message: UNAVAILABLE };
-    const { data, error } = await api.signInWithOAuth({ provider: 'google', options: { redirectTo: opts.redirectTo, ...(native ? { skipBrowserRedirect: true } : {}) } });
+    const { data, error } = await api.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: opts.redirectTo, queryParams: GOOGLE_QUERY_PARAMS, ...(native ? { skipBrowserRedirect: true } : {}) },
+    });
     if (error) return { ok: false, message: friendlyAuthError(error) };
     if (!native) return { ok: true, outcome: 'redirecting' };
     if (!data.url) return { ok: false, message: FAILED };

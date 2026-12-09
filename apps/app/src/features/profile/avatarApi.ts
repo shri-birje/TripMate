@@ -124,7 +124,13 @@ export function useMemberAvatarPaths(tripId: string) {
 export function useAvatarMutations() {
   const userId = useUserId();
   const queryClient = useQueryClient();
-  const refresh = () => Promise.all([queryClient.invalidateQueries({ queryKey: [...profileKey(userId), 'avatar'] }), queryClient.invalidateQueries({ queryKey: profileKey(userId) })]);
+  // Everywhere a photo is shown: the profile and navigation (own path) and every trip's member list (other people's views of this photo).
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: [...profileKey(userId), 'avatar'] }),
+      queryClient.invalidateQueries({ queryKey: profileKey(userId) }),
+      queryClient.invalidateQueries({ queryKey: ['member-avatars'] }),
+    ]);
   const set = useMutation<string, AvatarError, { jpeg: Uint8Array; uniqueName: string; previousPath: string | null }>({
     mutationFn: (v) => setAvatar(userId!, v.jpeg, v.uniqueName, v.previousPath),
     onSettled: () => refresh(),

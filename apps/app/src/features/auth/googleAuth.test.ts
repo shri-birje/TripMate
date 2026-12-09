@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseOAuthCallback, resumeGoogleCallback, signInWithGoogle, type AuthBrowser, type OAuthApi } from './googleAuth';
+import { GOOGLE_QUERY_PARAMS, parseOAuthCallback, resumeGoogleCallback, signInWithGoogle, type AuthBrowser, type OAuthApi } from './googleAuth';
 
 const REDIRECT = 'tripmate://auth-callback';
 
@@ -40,14 +40,14 @@ describe('signInWithGoogle', () => {
     const a = api();
     const r = await signInWithGoogle(a, { platform: 'web', redirectTo: 'https://site.example/auth-callback' });
     expect(r).toEqual({ ok: true, outcome: 'redirecting' });
-    expect(a.calls[0]).toEqual({ provider: 'google', options: { redirectTo: 'https://site.example/auth-callback' } });
+    expect(a.calls[0]).toEqual({ provider: 'google', options: { redirectTo: 'https://site.example/auth-callback', queryParams: { prompt: 'select_account' } } });
     expect(a.exchangeCodeForSession).not.toHaveBeenCalled();
   });
   it('native: opens the browser, exchanges the one-time code and signs in', async () => {
     const a = api();
     const b = browser({ type: 'success', url: `${REDIRECT}?code=good` });
     expect(await signInWithGoogle(a, { platform: 'native', redirectTo: REDIRECT, browser: b })).toEqual({ ok: true, outcome: 'signed_in' });
-    expect(a.calls[0]).toEqual({ provider: 'google', options: { redirectTo: REDIRECT, skipBrowserRedirect: true } });
+    expect(a.calls[0]).toEqual({ provider: 'google', options: { redirectTo: REDIRECT, skipBrowserRedirect: true, queryParams: { prompt: 'select_account' } } });
     expect(a.exchangeCodeForSession).toHaveBeenCalledWith('good');
   });
   it('native: closing the browser is a quiet cancel, not an error', async () => {
@@ -158,5 +158,27 @@ describe('resumeGoogleCallback (Android ended the process while the system brows
     expect(exchange).not.toHaveBeenCalled();
     release({ type: 'cancel' });
     await running;
+  });
+});
+
+describe('Google account chooser (prompt=select_account)', () => {
+  it('asks Google to show its account chooser on the website, keeping the redirect and no native flag', async () => {
+    const a = api();
+    await signInWithGoogle(a, { platform: 'web', redirectTo: 'http://localhost:8081/auth-callback' });
+    expect(a.calls[0]).toEqual({ provider: 'google', options: { redirectTo: 'http://localhost:8081/auth-callback', queryParams: { prompt: 'select_account' } } });
+  });
+  it('asks the same on the phone, keeping skipBrowserRedirect and the exact redirect', async () => {
+    const a = api();
+    await signInWithGoogle(a, { platform: 'native', redirectTo: REDIRECT, browser: browser({ type: 'cancel' }) });
+    expect(a.calls[0]).toEqual({ provider: 'google', options: { redirectTo: REDIRECT, skipBrowserRedirect: true, queryParams: { prompt: 'select_account' } } });
+  });
+  it('never forces a password prompt or signs anyone out of Google', () => {
+    expect(GOOGLE_QUERY_PARAMS).toEqual({ prompt: 'select_account' }); // not login, consent or select_account+consent
+  });
+  it('does not weaken the callback check: a code from another address is still refused', async () => {
+    const a = api();
+    const r = await signInWithGoogle(a, { platform: 'native', redirectTo: REDIRECT, browser: browser({ type: 'success', url: 'tripmate://evil/auth-callback?code=abc' }) });
+    expect(r.ok).toBe(false);
+    expect(a.exchangeCodeForSession).not.toHaveBeenCalled();
   });
 });

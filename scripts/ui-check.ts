@@ -151,6 +151,8 @@ interface FakeBackend {
   recoveryCode: 'ok' | 'bad';
   updateUserFails: boolean;
   passwordChanges?: number;
+  /** Make the logout request fail like a lost connection (signing out of this device must still work). */
+  failLogout?: boolean;
   /** Legal acceptance (migration #18): 'accepted' (default, so every other scenario is unaffected), 'unaccepted' (the gate is shown), or 'not_installed'. */
   legal: 'accepted' | 'unaccepted' | 'not_installed';
   unexpected: string[];
@@ -414,6 +416,7 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
         ? json(200, sessionPayload())
         : json(400, { code: 400, error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
     }
+    if (url.pathname === '/auth/v1/logout' && backend.failLogout) return route.abort('connectionfailed');
     if (url.pathname === '/auth/v1/logout') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } });
     // ---- password recovery (Supabase's own endpoints; the answer is the same for every address)
     if (url.pathname === '/auth/v1/recover' && method === 'POST') return json(200, {});
@@ -7340,6 +7343,7 @@ async function m8Flows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       await p.goto(`${BASE}/profile`);
       await byId(p, 'profile-avatar').waitFor({ timeout: 25000 });
       check('photos: with no photo the initial is shown and the control says "Add a photo"', /^A$/.test(await text(p, 'profile-avatar')) && /Add a photo/.test(await text(p, 'photo-choose')));
+      check('photos: a visible "+" badge on the avatar offers the same action (labelled for screen readers)', (await byId(p, 'photo-edit-badge').count()) === 1 && (await byId(p, 'photo-edit-badge').getAttribute('aria-label')) === 'Add a profile photo');
       const pick = async (png: Buffer, name = 'me.png', mime = 'image/png') => {
         const [chooser] = await Promise.all([p.waitForEvent('filechooser'), byId(p, 'photo-choose').click()]);
         await chooser.setFiles({ name, mimeType: mime, buffer: png });
@@ -8225,6 +8229,100 @@ async function recoveryFlows(browser: Awaited<ReturnType<typeof chromium.launch>
   }
 }
 
+/**
+ * F. Sign-out, account switching and cached data (website). Signing out must end the TripMate session on this device, also when the server cannot be
+ * reached; protected pages must close again; nothing of the previous person may remain or reappear; the next person sees only their own data.
+ * Google's own signed-in browser session is Google's, not a TripMate session: it is dealt with by the account chooser (prompt=select_account).
+ */
+async function signOutFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\nF. Sign-out, account switching and cached data');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  const signInUi = async (page: Page) => {
+    await page.goto(`${BASE}/sign-in`);
+    await byId(page, 'email').waitFor({ timeout: 20000 });
+    await byId(page, 'email').fill('asha@example.com');
+    await byId(page, 'password').fill('Goa2026trip');
+    await byId(page, 'submit').click();
+    await byId(page, 'greeting').waitFor({ timeout: 20000 });
+  };
+  const signOutUi = async (page: Page) => {
+    await page.goto(`${BASE}/settings`);
+    await byId(page, 'sign-out').click();
+    await byId(page, 'landing').waitFor({ timeout: 15000 });
+  };
+  const sessionGone = async (page: Page) => (await page.evaluate((k) => window.localStorage.getItem(k), STORAGE_KEY)) === null;
+  try {
+    const context = await browser.newContext();
+    const backend = newBackend();
+    await installFakeSupabase(context, backend);
+    const page = await context.newPage();
+
+    // the public landing page BEFORE anyone signs in (its sample preview has demo names, so the page after sign-out is compared with this)
+    await page.goto(`${BASE}/welcome`);
+    await byId(page, 'landing').waitFor({ timeout: 20000 });
+    const norm = (t: string) => t.replace(/s+/g, ' ').trim();
+    const baseline = norm(await page.locator('body').innerText());
+    await signInUi(page);
+    check('signed in as the first person: Home greets them', (await byId(page, 'greeting').innerText()) === 'Hello, Asha');
+    await signOutUi(page);
+    check('signing out returns to the public website', pathOf(page) === '/welcome', pathOf(page));
+    check('the TripMate session is gone from the browser', await sessionGone(page));
+    const keys = await page.evaluate(() => Object.keys(window.localStorage));
+    check('no sign-in, recovery or account data is left in browser storage', !keys.some((k) => /auth-token|recovery|profile|avatar/i.test(k)), keys.join(','));
+    check('the page after sign-out is exactly the public page seen before signing in (nothing of the account remains)', norm(await page.locator('body').innerText()) === baseline);
+    check('the logout request ends this device only', authRequests(backend, '/auth/v1/logout').some((r) => r.path.includes('scope=local')));
+
+    await page.goBack().catch(() => {});
+    await page.waitForTimeout(1500);
+    check('going Back after sign-out does not reopen the account', (await byId(page, 'greeting').count()) === 0 && (await sessionGone(page)));
+
+    let closed = true;
+    for (const p of ['/', '/profile', '/insights', '/archived', '/settings', '/search']) {
+      await page.goto(`${BASE}${p}`);
+      await page.waitForTimeout(1200);
+      const open = (await byId(page, 'greeting').count()) > 0 || !['/welcome', '/sign-in'].includes(pathOf(page));
+      if (open) closed = false;
+    }
+    check('every protected page stays closed after sign-out', closed);
+
+    const reopened = await context.newPage();
+    await reopened.goto(BASE);
+    await byId(reopened, 'landing').waitFor({ timeout: 20000 });
+    check('closing and reopening the site after sign-out does not restore the session', pathOf(reopened) === '/welcome' && (await byId(reopened, 'greeting').count()) === 0);
+
+    // autofill is not authentication
+    await reopened.goto(`${BASE}/sign-in`);
+    await byId(reopened, 'email').waitFor({ timeout: 20000 });
+    check('the sign-in form starts empty and signs nobody in by itself', (await byId(reopened, 'email').inputValue()) === '' && (await byId(reopened, 'password').inputValue()) === '' && pathOf(reopened) === '/sign-in');
+    check('the fields carry autocomplete hints, so a password manager can OFFER credentials (it does not sign in)', (await byId(reopened, 'email').getAttribute('autocomplete')) === 'email' && (await byId(reopened, 'password').getAttribute('autocomplete')) === 'current-password');
+
+    // credentials are still required
+    backend.signIn = 'invalid_credentials';
+    await byId(reopened, 'email').fill('asha@example.com');
+    await byId(reopened, 'password').fill('wrong-password-1');
+    await byId(reopened, 'submit').click();
+    await byId(reopened, 'form-error').waitFor({ timeout: 10000 });
+    check('a wrong password is refused: no session, still on sign-in', pathOf(reopened) === '/sign-in' && (await sessionGone(reopened)) && (await byId(reopened, 'greeting').count()) === 0);
+
+    // switching to another account: only their own data
+    backend.signIn = 'ok';
+    (backend.profile as any).display_name = 'Meera Iyer';
+    await byId(reopened, 'password').fill('Goa2026trip');
+    await byId(reopened, 'submit').click();
+    await byId(reopened, 'greeting').waitFor({ timeout: 20000 });
+    check('the next person sees their own name', (await byId(reopened, 'greeting').innerText()) === 'Hello, Meera');
+    check('...and nothing of the previous account', !(await reopened.locator('body').innerText()).includes('Asha'));
+
+    // sign-out works without the server
+    backend.failLogout = true;
+    await signOutUi(reopened);
+    check('signing out still ends the session on this device when the server cannot be reached', pathOf(reopened) === '/welcome' && (await sessionGone(reopened)));
+    await context.close();
+  } finally {
+    site.stop();
+  }
+}
+
 async function main() {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {
@@ -8269,12 +8367,15 @@ async function main() {
       await phonePickerFlows(browser);
     } else if (process.env.UI_ONLY === 'Y') {
       await recoveryFlows(browser);
+    } else if (process.env.UI_ONLY === 'F') {
+      await signOutFlows(browser);
     } else if (process.env.UI_ONLY === 'C') {
       await coverFlows(browser);
     } else {
       await setupScreens(browser);
       await accountFlows(browser);
       await recoveryFlows(browser);
+      await signOutFlows(browser);
       await signedInFlows(browser);
       await tripFlows(browser);
       await detailFlows(browser);

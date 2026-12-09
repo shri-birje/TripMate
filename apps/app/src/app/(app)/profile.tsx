@@ -13,7 +13,6 @@ import { useAuth } from '../../features/auth/AuthProvider';
 import { useProfile, useUpdateProfileDetails } from '../../features/profile/profileApi';
 import { useMyAvatarPath } from '../../features/profile/avatarApi';
 import { PhotoControls } from '../../features/profile/PhotoControls';
-import { AvatarImage } from '../../components/AvatarImage';
 import { ProfileError } from '../../features/profile/profileService';
 import { spacing } from '../../theme/tokens';
 import { Row, Section } from '../../features/profile/SettingsGroup';
@@ -86,8 +85,7 @@ export default function ProfileScreen() {
 
       {profile && (
         <View style={{ alignItems: 'center', gap: 2, paddingVertical: 0 }}>
-          <AvatarImage name={profile.displayName} path={myAvatar.data ?? null} size={76} testID="profile-avatar" />
-          <PhotoControls path={myAvatar.data ?? null} />
+          <PhotoControls name={profile.displayName} path={myAvatar.data ?? null} />
           <AppText variant="heading" testID="profile-heading-name">{profile.displayName}</AppText>
           <AppText variant="small" tone="secondary" testID="profile-email">
             {state.status === 'signedIn' ? (state.email ?? '') : ''}

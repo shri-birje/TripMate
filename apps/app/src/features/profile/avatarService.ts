@@ -23,9 +23,23 @@ export function sniffImageType(head: Uint8Array): 'jpeg' | 'png' | 'webp' | null
   return null;
 }
 
-/** Friendly checks on the picked image before it is re-encoded. */
-export function checkPickedImage(input: { bytes: number; width: number | null; height: number | null; head: Uint8Array }): { ok: true } | { ok: false; problem: AvatarProblem; message: string } {
-  if (sniffImageType(input.head) === null) return { ok: false, problem: 'type', message: 'Choose a JPEG, PNG or WebP photo.' };
+/** Types the picker may declare for a photo the phone's decoder can read. */
+const DECODABLE_MIME = /^image\/(jpeg|jpg|png|webp|heic|heif)$/i;
+/** Camera formats the first-bytes check does not know; they are re-encoded to JPEG like everything else. */
+const CAMERA_MIME = /^image\/(heic|heif)$/i;
+
+/**
+ * Friendly checks on the picked image before it is re-encoded. The REAL type comes from the first bytes: JPEG, PNG or WebP is accepted, and any
+ * other readable content is refused even if the file claims to be a photo. The declared type is trusted only where the bytes cannot decide:
+ * a camera format (HEIC/HEIF) that the check does not know, or bytes that could not be read at all. Whatever is accepted is decoded and
+ * re-encoded as a JPEG by the image processor, and the bytes to upload are checked to BE a JPEG, so a file that is not an image fails there too.
+ */
+export function checkPickedImage(input: { bytes: number; width: number | null; height: number | null; head: Uint8Array | null; mimeType?: string | null }): { ok: true } | { ok: false; problem: AvatarProblem; message: string } {
+  const mime = typeof input.mimeType === 'string' ? input.mimeType : '';
+  const known = input.head !== null && sniffImageType(input.head) !== null;
+  const camera = CAMERA_MIME.test(mime);
+  const unreadable = input.head === null && DECODABLE_MIME.test(mime);
+  if (!known && !camera && !unreadable) return { ok: false, problem: 'type', message: 'Choose a JPEG, PNG or WebP photo.' };
   if (input.bytes > AVATAR_INPUT_MAX_BYTES) return { ok: false, problem: 'too_large', message: 'That photo is too large. Choose one under 8 MB.' };
   if (input.width === null || input.height === null) return { ok: false, problem: 'unreadable', message: "We couldn't read that photo. Try another." };
   if (Math.min(input.width, input.height) < 64) return { ok: false, problem: 'too_small', message: 'That photo is too small. Choose one at least 64 pixels across.' };
@@ -57,3 +71,33 @@ export function avatarFailureMessage(kind: 'upload' | 'remove' | 'read' | 'netwo
 
 /** Sizes in the status line: whole kilobytes. */
 export const kilobytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 1024))} KB`;
+
+/** Plain base64 to bytes (no atob, no Buffer, so it behaves the same on the website, Android and iOS). Returns null for malformed input. */
+export function base64ToBytes(b64: string): Uint8Array | null {
+  const clean = b64.replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+  if (clean.length === 0 || clean.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) return null;
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const body = clean.replace(/=+$/, '');
+  const out = new Uint8Array(Math.floor((body.length * 3) / 4));
+  let bits = 0;
+  let acc = 0;
+  let n = 0;
+  for (let i = 0; i < body.length; i++) {
+    acc = (acc << 6) | alphabet.indexOf(body[i]!);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[n++] = (acc >> bits) & 0xff;
+      acc &= (1 << bits) - 1;
+    }
+  }
+  return out.subarray(0, n);
+}
+
+/** Plain sentences for the picker and processing steps. Never a path, a URL or a technical code. */
+export const PHOTO_MESSAGES = {
+  noAccess: "TripMate couldn't open your photos. Allow photo access for TripMate in your phone's settings, then try again.",
+  openFailed: "We couldn't open your photos. Please try again.",
+  processFailed: "We couldn't prepare that photo. Try another one.",
+  tooBig: 'That photo could not be made small enough. Try another one.',
+} as const;

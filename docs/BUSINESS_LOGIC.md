@@ -91,14 +91,14 @@ The engine throws instead of guessing when it meets: an expense whose paid total
 
 | | Paid | Share | Net |
 |---|---|---|---|
-| Shri | 15,000 | 8,000 | **+7,000** |
+| Meera | 15,000 | 8,000 | **+7,000** |
 | Rahul | 12,000 | 8,000 | **+4,000** |
 | Amit | 10,000 | 8,000 | **+2,000** |
 | Kiran | 5,000 | 8,000 | **−3,000** |
 | Rohan | 4,000 | 8,000 | **−4,000** |
 | Akash | 2,000 | 8,000 | **−6,000** |
 
-Plan: Akash → Shri ₹6,000 · Rohan → Rahul ₹4,000 · Kiran → Amit ₹2,000 · Kiran → Shri ₹1,000. **Four transfers**, which is the true minimum here (Shri + Kiran + Rohan settle among themselves, and Rahul + Amit + Akash do too: 6 people − 2 groups = 4).
+Plan: Akash → Meera ₹6,000 · Rohan → Rahul ₹4,000 · Kiran → Amit ₹2,000 · Kiran → Meera ₹1,000. **Four transfers**, which is the true minimum here (Meera + Kiran + Rohan settle among themselves, and Rahul + Amit + Akash do too: 6 people − 2 groups = 4).
 
 **Honest limit:** finding the absolute minimum number of transfers is a hard puzzle in general. This method is right in most friend groups but is not guaranteed minimal in every case. It is always *correct* (everyone ends at zero); it may occasionally use one more transfer than the theoretical best. An exact search can be added later without changing anything else.
 

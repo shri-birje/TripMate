@@ -69,13 +69,13 @@ Success signs: `BUILD SUCCESSFUL`, app installs and opens, Metro lists the devic
 Common failures: wrong JAVA_HOME/JDK (use 17); licences; missing NDK (27.1.12297006 present; Gradle may want the version RN pins and will try to download it); Windows 260-char path limit with CMake/ninja in long E:\ paths (enable LongPathsEnabled in registry, or build from a short path such as E:\tm); Gradle daemon memory (add `org.gradle.jvmargs=-Xmx4g` in android\gradle.properties); antivirus locking build dirs; phone not on same Wi-Fi or firewall blocking 8081 (dev builds allow cleartext Metro; release builds do not).
 
 ## Needs the physical phone
-USB debugging, device authorisation, install, OAuth, browser opening, keyboard/pickers, System appearance, photo upload. PC-side only: env vars, prebuild, Gradle build, Metro, firewall, typecheck.
+USB debugging, device authorisation, install, OAuth, browser opening, keyboard/pickers, Light/Dark appearance, haptics on long-press, photo upload. PC-side only: env vars, prebuild, Gradle build, Metro, firewall, typecheck.
 
 ## Device checklist (ALL NOT yet verified)
 - [ ] Email sign-in / sign-up
 - [ ] Google OAuth: cancel, success, airplane-mode error, return while signed in, invite then Google then back to invite, legal gate after Google
 - [ ] Public info links open in external browser
-- [ ] System appearance follows phone (needs native rebuild after userInterfaceStyle change)
+- [ ] Light/Dark choice applies on the phone and survives restart
 - [ ] Pickers with keyboard open (edge-to-edge)
 - [ ] Profile photo upload
 - [ ] Invitations

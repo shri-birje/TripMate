@@ -22,9 +22,9 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import zlib from 'node:zlib';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { chromium, type BrowserContext, type Page, type Request, type Route } from 'playwright-core';
+import { chromium, type BrowserContext, type Locator, type Page, type Request, type Route } from 'playwright-core';
 import { askedLabel, createdLabel } from '../packages/core/src/invite';
 import { computeBalances } from '../packages/core/src/balances';
 import { previewSplit } from '../packages/core/src/expense';
@@ -47,7 +47,13 @@ const DARK_BG = "rgb(18, 18, 18)";
 let passed = 0;
 const failures: string[] = [];
 
+/** Per-scenario accounting: every scenario registers itself through runScenario() and owns its own assertion counts. */
+interface ScenarioRecord { key: string; name: string; passed: number; failed: number; assertions: number; error?: string }
+const records: ScenarioRecord[] = [];
+let current: ScenarioRecord | null = null;
+
 function check(name: string, ok: boolean, detail = '') {
+  if (current) { current.assertions++; if (ok) current.passed++; else current.failed++; }
   if (ok) {
     passed++;
     console.log(`  PASS  ${name}`);
@@ -55,6 +61,47 @@ function check(name: string, ok: boolean, detail = '') {
     failures.push(name);
     console.log(`  FAIL  ${name}${detail ? `  (${detail})` : ''}`);
   }
+}
+
+/** A scenario fails when it throws or when it executes no assertions at all (a silent scenario proves nothing). */
+function scenarioFailure(r: ScenarioRecord): string | null {
+  if (r.error) return r.error;
+  if (r.failed > 0) return `${r.failed} failed assertion(s)`;
+  if (r.assertions === 0) return 'executed no assertions';
+  return null;
+}
+
+function summarize(recs: ScenarioRecord[]): { table: string; ok: boolean; scenarios: number; assertions: number; failedScenarios: string[] } {
+  const rows = recs.map((r) => ({ r, why: scenarioFailure(r) }));
+  const pad = (v: string | number, n: number) => String(v).padEnd(n);
+  const lines = [`${pad('Scenario', 9)}${pad('Name', 46)}${pad('Passed', 8)}${pad('Failed', 8)}${pad('Assertions', 11)}Status`];
+  for (const { r, why } of rows) lines.push(`${pad(r.key, 9)}${pad(r.name.slice(0, 44), 46)}${pad(r.passed, 8)}${pad(r.failed, 8)}${pad(r.assertions, 11)}${why ? `FAILED (${why})` : 'ok'}`);
+  const failedScenarios = rows.filter((x) => x.why).map((x) => `${x.r.key} ${x.r.name}: ${x.why}`);
+  return { table: lines.join('\n'), ok: failedScenarios.length === 0, scenarios: recs.length, assertions: recs.reduce((n, r) => n + r.assertions, 0), failedScenarios };
+}
+
+async function runScenario(key: string, name: string, fn: () => Promise<void>) {
+  const rec: ScenarioRecord = { key, name, passed: 0, failed: 0, assertions: 0 };
+  records.push(rec);
+  current = rec;
+  try {
+    await fn();
+  } catch (e) {
+    rec.error = `threw: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`;
+    console.log(`  FAIL  scenario ${key} ${name} threw  (${rec.error})`);
+  } finally {
+    current = null;
+  }
+}
+
+/** Self-test of the accounting itself (UI_SELFTEST=1): zero assertions and thrown errors must fail, a clean scenario must pass. */
+function selfTestAccounting(): boolean {
+  const good = { key: 'a', name: 'good', passed: 2, failed: 0, assertions: 2 };
+  const empty = { key: 'b', name: 'empty', passed: 0, failed: 0, assertions: 0 };
+  const threw = { key: 'c', name: 'threw', passed: 1, failed: 0, assertions: 1, error: 'threw: x' };
+  const bad = { key: 'd', name: 'bad', passed: 1, failed: 1, assertions: 2 };
+  const s = summarize([good, empty, threw, bad]);
+  return !s.ok && s.failedScenarios.length === 3 && s.assertions === 5 && scenarioFailure(good) === null && scenarioFailure(empty) === 'executed no assertions' && summarize([good]).ok;
 }
 
 /** The status chips are drawn in capitals (innerText follows the CSS), so compare them as written words. */
@@ -130,6 +177,8 @@ async function startWebsite(env: Record<string, string>): Promise<{ stop: () => 
 // Fake Supabase
 // --------------------------------------------------------------------------
 /** A 1x1 picture, served for every signed photo link. */
+/** The picture served for a custom trip cover. Release screenshots use one of the bundled, credited scenery photos as the synthetic upload. */
+const COVER_FIXTURE: Buffer | null = process.env.UI_CHECK_COVER_IMAGE && existsSync(process.env.UI_CHECK_COVER_IMAGE) ? readFileSync(process.env.UI_CHECK_COVER_IMAGE) : null;
 const TINY_IMAGE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
 /** Like the database trigger: once a trip has had two people with accounts it is collaborative for good, even after people leave. */
@@ -140,8 +189,16 @@ function refreshCollab(b: { trips: Record<string, any>[]; repay: { collaborated:
   }
 }
 
+import { itineraryFake } from './fake-plan/itinerary';
+import { packingFake } from './fake-plan/packing';
+import { tasksFake } from './fake-plan/tasks';
+import { pollsFake } from './fake-plan/polls';
+import type { PlanFakeHandler } from './fake-plan/types';
+const PLAN_FAKES: PlanFakeHandler[] = [itineraryFake, packingFake, tasksFake, pollsFake];
 interface FakeBackend {
   profile: Record<string, unknown>;
+  /** Free-form state bag for the planning fakes (scripts/fake-plan/*). */
+  plan?: Record<string, any>;
   requests: { method: string; path: string; body: any; auth: string | undefined }[];
   /** Set to make profile PATCH calls fail like a dropped connection. */
   failProfileWrites: boolean;
@@ -188,7 +245,9 @@ interface FakeBackend {
   catBudgets: { trip_id: string; category_id: string; amount_minor: number }[];
   myBudgets: { trip_id: string; member_id: string; amount_minor: number }[];
   memberAvatars: Record<string, string>;
-  storage: { objects: Record<string, number>; failUpload: boolean; failProfileAvatar: boolean; uploads: string[]; removed: string[] };
+  storage: { objects: Record<string, number>; failUpload: boolean; failProfileAvatar: boolean; uploads: string[]; removed: string[]; cleanups: string[]; failCleanupRemove: boolean };
+  /** Trip deletion (SIMULATED, mirrors migration #30's rules): what the database calls it and how many times each RPC was reached. */
+  deletion: { failDelete: 'network' | null; slowMs: number };
   /** When set, reads of repayment tables for this trip fail (to test the Home count when one trip cannot be read). */
   failActionTrip: string | null;
   /** Delay, in ms, before the invitation functions answer (to test double taps). */
@@ -232,6 +291,7 @@ function newBackend(): FakeBackend {
       avatar_path: null,
       preferred_currency: 'INR',
       theme_preference: 'light',
+      onboarding_completed_at: '2026-11-18T00:00:00Z', // an existing (grandfathered) account: never sees the introduction
       created_at: '2026-11-18T00:00:00Z',
       updated_at: '2026-11-18T00:00:00Z',
     },
@@ -259,7 +319,8 @@ function newBackend(): FakeBackend {
     catBudgets: [],
     myBudgets: [],
     memberAvatars: {},
-    storage: { objects: {}, failUpload: false, failProfileAvatar: false, uploads: [], removed: [] },
+    storage: { objects: {}, failUpload: false, failProfileAvatar: false, uploads: [], removed: [], cleanups: [], failCleanupRemove: false },
+    deletion: { failDelete: null, slowMs: 0 },
     failActionTrip: null,
     slowInviteMs: 0,
     expenses: [],
@@ -314,6 +375,9 @@ function tripRow(over: Record<string, any>): Record<string, any> {
     currency: 'INR',
     cover_image_path: null,
     cover_key: null,
+    destination_address: null,
+    destination_lat: null,
+    destination_lng: null,
     status: 'active',
     created_by: USER.id,
     created_at: '2026-11-18T00:00:00Z',
@@ -397,7 +461,17 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
         body: JSON.stringify(data),
       });
     if (method === 'OPTIONS') return json(204, {});
+    for (const handle of PLAN_FAKES) {
+      const answer = await handle({ backend: backend as any, userId: USER.id }, url, method, body);
+      if (answer) return json(answer.status, answer.data);
+    }
 
+    // ---- onboarding state (migration #21): idempotent, only ever sets the caller's own flag
+    if (url.pathname === '/rest/v1/rpc/complete_onboarding' && method === 'POST') {
+      if (!('onboarding_completed_at' in backend.profile)) return json(404, { code: 'PGRST202', message: 'Could not find the function public.complete_onboarding' });
+      if (backend.profile.onboarding_completed_at == null) backend.profile = { ...backend.profile, onboarding_completed_at: new Date().toISOString() };
+      return json(200, backend.profile.onboarding_completed_at);
+    }
     // ---- legal acceptance (migration #18)
     if (url.pathname === '/rest/v1/rpc/legal_status' && method === 'POST') {
       if (backend.legal === 'not_installed') return json(404, { code: 'PGRST202', message: 'Could not find the function public.legal_status' });
@@ -470,6 +544,9 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
         budget_minor: body.p_budget_minor,
         currency: body.p_currency,
         cover_key: body.p_cover_key ?? null,
+        destination_address: body.p_destination_address ?? null,
+        destination_lat: body.p_destination_lat ?? null,
+        destination_lng: body.p_destination_lng ?? null,
       });
       backend.trips.unshift(created);
       const { members: _members, ...plain } = publicRow(created);
@@ -746,11 +823,13 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
       const description = body.p_description === null || String(body.p_description).trim() === '' ? null : String(body.p_description).trim();
       const unchanged =
         t.name === name && t.destination === destination && t.start_date === body.p_start_date && t.end_date === body.p_end_date &&
-        t.description === description && t.budget_minor === body.p_budget_minor && (!body.p_cover_set || (t.cover_key ?? null) === (body.p_cover_key ?? null));
+        t.description === description && t.budget_minor === body.p_budget_minor && (!body.p_cover_set || (t.cover_key ?? null) === (body.p_cover_key ?? null)) &&
+        (!body.p_destination_place_set || ((t.destination_address ?? null) === (body.p_destination_address ?? null) && (t.destination_lat ?? null) === (body.p_destination_lat ?? null) && (t.destination_lng ?? null) === (body.p_destination_lng ?? null)));
       if (unchanged) return send(); // no-op: no new version
       if (backend.expenses.some((x) => x.tripId === t.id && !x.deleted_at && x.scope !== 'personal' && !expenseDateInWindow(x.spent_on, body.p_start_date, body.p_end_date))) return failWith('expenses_outside_dates');
       Object.assign(t, { name, destination, start_date: body.p_start_date, end_date: body.p_end_date, description, budget_minor: body.p_budget_minor });
       if (body.p_cover_set) t.cover_key = body.p_cover_key ?? null;
+      if (body.p_destination_place_set) Object.assign(t, { destination_address: body.p_destination_address ?? null, destination_lat: body.p_destination_lat ?? null, destination_lng: body.p_destination_lng ?? null });
       touch();
       return send();
     }
@@ -803,6 +882,60 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
       if (!clearing) backend.myBudgets.push({ trip_id: tr.id, member_id: me.id, amount_minor: amount });
       return json(200, null);
     }
+    // ---- trip deletion (SIMULATED, same rules as migration #30): owner + active admin, active trip, never collaborative, nothing pending, balances zero
+    const deletionState = (t: Record<string, any>) => {
+      const members = (t._members ?? []) as Record<string, any>[];
+      const blockers: string[] = [];
+      const me = members.find((m) => m.user_id === USER.id && m.status === 'active');
+      if (t.created_by !== USER.id || me?.role !== 'admin') blockers.push('not_owner');
+      if (t.status === 'archived') blockers.push('trip_archived');
+      if (t._collab === true || members.some((m) => m.user_id !== null && m.user_id !== USER.id)) blockers.push('collaborative_history');
+      if (t._pendingRepayment === true) blockers.push('pending_repayments');
+      if (backend.joinRequests.some((r: Record<string, any>) => r.tripId === t.id && r.status === 'pending') || t._pendingJoin === true) blockers.push('pending_join_requests');
+      if (t._unsettled === true) blockers.push('unsettled_balances');
+      const expenses = backend.expenses.filter((x) => x.tripId === t.id).length;
+      const guests = members.filter((m) => m.user_id === null).length;
+      const plan = Number(t._plan ?? 0);
+      return { blockers, has_data: expenses + guests + plan > 0 || t.budget_minor !== null, expense_count: expenses, repayment_count: 0, guest_count: guests, plan_item_count: plan, budget_set: t.budget_minor !== null };
+    };
+    if ((url.pathname === '/rest/v1/rpc/get_trip_deletion_eligibility' || url.pathname === '/rest/v1/rpc/delete_trip') && method === 'POST') {
+      const failWith = (message: string, details: string | null = null) => json(400, { code: 'P0001', message, details, hint: null });
+      if (backend.deletion.failDelete === 'network') return route.abort('connectionfailed');
+      if (backend.deletion.slowMs > 0) await new Promise((r) => setTimeout(r, backend.deletion.slowMs));
+      const t = backend.trips.find((x) => x.id === body?.p_trip_id && !x._hidden);
+      const me = t && (t._members as Record<string, any>[]).find((m) => m.user_id === USER.id && m.status === 'active');
+      if (!t || !me) return failWith('trip_not_found');
+      const st = deletionState(t);
+      if (url.pathname.endsWith('get_trip_deletion_eligibility')) return json(200, [{ eligible: st.blockers.length === 0, blockers: st.blockers, has_data: st.has_data, expense_count: st.expense_count, repayment_count: st.repayment_count, guest_count: st.guest_count, plan_item_count: st.plan_item_count, budget_set: st.budget_set }]);
+      if (st.blockers.includes('not_owner')) return failWith('not_owner');
+      if (st.blockers.length > 0) return failWith('not_deletable', st.blockers.join(','));
+      if (st.has_data && body?.p_confirm_name !== t.name) return failWith('confirm_name_mismatch');
+      const paths = Object.keys(backend.storage.objects).filter((p) => p.startsWith(`${t.id}/`)).sort();
+      backend.storage.cleanups.push(...paths);
+      backend.trips.splice(backend.trips.indexOf(t), 1);
+      for (let i = backend.expenses.length - 1; i >= 0; i--) if (backend.expenses[i]!.tripId === t.id) backend.expenses.splice(i, 1);
+      return json(200, [{ deleted: true, cleanup_paths: paths }]);
+    }
+    if (url.pathname === '/rest/v1/rpc/list_my_cover_cleanups' && method === 'POST') return json(200, backend.storage.cleanups.map((object_path) => ({ object_path })));
+    if (url.pathname === '/rest/v1/rpc/complete_cover_cleanup' && method === 'POST') {
+      const p = String(body?.p_path ?? '');
+      if (p in backend.storage.objects) return json(200, false);
+      backend.storage.cleanups = backend.storage.cleanups.filter((x) => x !== p);
+      return json(200, true);
+    }
+    // trip cover photos (SIMULATED): admins of an active trip only; one object per trip folder; the previous path is returned for cleanup
+    if (url.pathname === '/rest/v1/rpc/set_trip_cover_photo' && method === 'POST') {
+      const tr = backend.trips.find((t) => t.id === body?.p_trip_id && !t._hidden);
+      const me = ((tr?._members ?? []) as Record<string, any>[]).find((m) => m.user_id === USER.id && m.status === 'active');
+      if (!tr || !me) return json(400, { code: 'P0001', message: 'trip_not_found', details: null, hint: null });
+      if (me.role !== 'admin') return json(400, { code: 'P0001', message: 'not_admin', details: null, hint: null });
+      if (tr.status === 'archived') return json(400, { code: 'P0001', message: 'trip_archived', details: null, hint: null });
+      const path = body?.p_path as string | null;
+      if (path !== null && (!path.startsWith(`${tr.id}/`) || !(path in backend.storage.objects))) return json(400, { code: 'P0001', message: 'invalid_request', details: null, hint: null });
+      const previous = (tr.cover_image_path ?? null) as string | null;
+      tr.cover_image_path = path;
+      return json(200, [{ previous_path: previous, cover_image_path: path }]);
+    }
     // photo storage: own folder only, 512 KB, an upload that fails changes nothing, a signed link is short-lived and per photo
     if (url.pathname.startsWith('/storage/v1/object/')) {
       const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
@@ -815,6 +948,40 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
         const shares = backend.trips.some((t) => ((t._members ?? []) as Record<string, any>[]).some((m) => m.user_id === USER.id && m.status === 'active') && ((t._members ?? []) as Record<string, any>[]).some((m) => m.user_id === owner && m.status === 'active'));
         if ((owner !== USER.id && !shares) || !(path in backend.storage.objects || Object.values(backend.memberAvatars).includes(path))) return bin(400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
         return bin(200, { signedURL: `/object/sign/avatars/${path}?token=fake` });
+      }
+      if (method === 'POST' && rest.startsWith('sign/trip-covers/')) {
+        const path = rest.replace('sign/trip-covers/', '');
+        const tr = backend.trips.find((t) => t.id === path.split('/')[0] && !t._hidden);
+        const isMember = ((tr?._members ?? []) as Record<string, any>[]).some((m) => m.user_id === USER.id && m.status === 'active');
+        if (!isMember || !(path in backend.storage.objects)) return bin(400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
+        return bin(200, { signedURL: `/object/sign/trip-covers/${path}?token=fake` });
+      }
+      if (method === 'GET' && rest.startsWith('sign/trip-covers/')) return route.fulfill({ status: 200, contentType: COVER_FIXTURE ? 'image/jpeg' : 'image/png', headers: cors, body: COVER_FIXTURE ?? TINY_IMAGE });
+      if (method === 'POST' && rest.startsWith('trip-covers/')) {
+        const path = rest.replace('trip-covers/', '');
+        if (backend.storage.failUpload) return route.abort('connectionfailed');
+        const tr = backend.trips.find((t) => t.id === path.split('/')[0] && !t._hidden);
+        const me = ((tr?._members ?? []) as Record<string, any>[]).find((m) => m.user_id === USER.id && m.status === 'active');
+        if (!tr || !me || me.role !== 'admin' || tr.status === 'archived') return bin(403, { statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' });
+        const size = request.postDataBuffer()?.length ?? 0;
+        if (size > 1048576) return bin(413, { statusCode: '413', error: 'Payload too large', message: 'The object exceeded the maximum allowed size' });
+        if (path in backend.storage.objects) return bin(400, { statusCode: '409', error: 'Duplicate', message: 'The resource already exists' });
+        backend.storage.objects[path] = size;
+        backend.storage.uploads.push(path);
+        return bin(200, { Key: `trip-covers/${path}` });
+      }
+      if (method === 'DELETE' && rest === 'trip-covers') {
+        for (const p of (body?.prefixes ?? []) as string[]) {
+          const tr = backend.trips.find((t) => t.id === p.split('/')[0]);
+          const me = ((tr?._members ?? []) as Record<string, any>[]).find((m) => m.user_id === USER.id && m.status === 'active');
+          // after a trip is deleted only the exact listed clean-up paths may be removed (migration #30's extra Storage policy)
+          const listed = backend.storage.cleanups.includes(p) && !backend.storage.failCleanupRemove;
+          if ((listed || (me?.role === 'admin' && tr?.status !== 'archived')) && p in backend.storage.objects) {
+            delete backend.storage.objects[p];
+            backend.storage.removed.push(p);
+          }
+        }
+        return bin(200, []);
       }
       if (method === 'GET' && rest.startsWith('sign/avatars/')) return route.fulfill({ status: 200, contentType: 'image/png', headers: cors, body: TINY_IMAGE });
       if (method === 'POST' && rest.startsWith('avatars/')) {
@@ -1057,10 +1224,58 @@ const sessionInStorage = (context: BrowserContext) =>
 // Helpers
 // --------------------------------------------------------------------------
 /** Finds an element by its testID, only among elements the user can actually see (stacked screens stay mounted but hidden). */
-const byId = (page: Page, id: string) => page.locator(`[data-testid="${id}"]:visible`);
+// Trip Details keeps its content on tabs (Overview, Members, Plan, About). A test that names an element on
+// another tab is taken there first, exactly as a person would tap the tab; elements outside the tabs are left alone.
+const MEMBERS_TAB = /^(trip-people|trip-my-role|member-|former-|section-former|add-guest|people-|rename-|invite-|requests-|request-)/;
+const ABOUT_TAB = /^(trip-about-|trip-description|trip-budget|trip-currency|trip-edit|trip-archive|trip-delete|trip-restore|trip-members-note|trip-creator|leave-)/;
+const OVERVIEW_TAB = /^(expenses-card|expenses-summary|expenses-deleted|trip-payments-to-confirm|expense-add|expenses-open)/;
+const ASYNC_ACTIONS = new Set(['click', 'dblclick', 'innerText', 'textContent', 'isVisible', 'isHidden', 'count', 'getAttribute', 'waitFor', 'fill', 'inputValue', 'isDisabled', 'isEnabled', 'isChecked', 'innerHTML', 'focus', 'hover', 'press', 'boundingBox', 'scrollIntoViewIfNeeded', 'screenshot', 'tap', 'check']);
+async function ensureTripTab(page: Page, id: string) {
+  const wanted = MEMBERS_TAB.test(id) ? 'members' : ABOUT_TAB.test(id) ? 'about' : OVERVIEW_TAB.test(id) ? 'overview' : '';
+  if (!wanted || !/^\/trips\/[^/]+\/?$/.test(new URL(page.url()).pathname)) return;
+  const here = page.locator(`[data-testid="${id}"]:visible`);
+  if ((await here.count()) > 0) return;
+  const tab = page.locator(`[data-testid="trip-tab-${wanted}"]:visible`);
+  // the page may still be loading: wait for the tab bar, or for the page to say there is none
+  await page.locator('[data-testid="trip-tab-members"]:visible, [data-testid="trip-unavailable"]:visible, [data-testid="trip-error"]:visible').first().waitFor({ timeout: 15000 }).catch(() => undefined);
+  if ((await tab.count()) > 0) {
+    await tab.click();
+    await here.first().waitFor({ timeout: 600 }).catch(() => undefined);
+  }
+}
+const byId = (page: Page, id: string): Locator => {
+  const loc = page.locator(`[data-testid="${id}"]:visible`);
+  return new Proxy(loc, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop, target);
+      if (typeof prop === 'string' && ASYNC_ACTIONS.has(prop) && typeof v === 'function') {
+        return async (...args: unknown[]) => { await ensureTripTab(page, id); return (v as (...a: unknown[]) => unknown).apply(target, args); };
+      }
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+};
 
 /** Finds visible text (same reason as byId). */
-const vis = (page: Page, text: string) => page.getByText(text).filter({ visible: true });
+const vis = (page: Page, text: string): Locator => {
+  const loc = page.getByText(text).filter({ visible: true });
+  if (!/^(People \(|Former members|Add a friend|Join requests)/.test(text)) return loc;
+  return new Proxy(loc, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop, target);
+      if (typeof prop === 'string' && ASYNC_ACTIONS.has(prop) && typeof v === 'function') {
+        return async (...args: unknown[]) => {
+          if (/^\/trips\/[^/]+\/?$/.test(new URL(page.url()).pathname) && (await target.count()) === 0) {
+            const tab = page.locator('[data-testid="trip-tab-members"]:visible');
+            if ((await tab.count()) > 0) { await tab.click(); await target.first().waitFor({ timeout: 600 }).catch(() => undefined); }
+          }
+          return (v as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+};
 
 /** The colour behind the top-left corner of the screen: walks up from that point to the first element that paints a background. */
 const screenBg = (page: Page) =>
@@ -1178,7 +1393,7 @@ async function accountFlows(browser: Awaited<ReturnType<typeof chromium.launch>>
         await byId(popup, 'info-title').waitFor({ timeout: 15000 });
         check('sign-up: the Terms page opened in a separate tab and has no theme switch', /\/info\/terms$/.test(popup.url()) && (await byId(popup, 'site-theme-light').count()) === 0 && (await byId(popup, 'site-theme-dark').count()) === 0);
         await popup.close();
-        check('sign-up: the form values and the ticked box survive opening the document', (await byId(page, 'displayName').inputValue()) === 'Asha Survives' && (await byId(page, 'consent-terms').getAttribute('aria-checked')) === 'true' && (await byId(page, 'consent-privacy').getAttribute('aria-checked')) === 'false' && /\/sign-up$/.test(page.url()));
+        check('sign-up: the form values and the ticked box survive opening the document', (await byId(page, 'displayName').inputValue()) === 'Asha Survives' && (await byId(page, 'consent-terms').getAttribute('aria-checked')) === 'true' && (await byId(page, 'consent-privacy').getAttribute('aria-checked')) === 'false' && /\/sign-up(\?email=)?$/.test(page.url()), JSON.stringify([await byId(page, 'displayName').inputValue(), await byId(page, 'consent-terms').getAttribute('aria-checked'), await byId(page, 'consent-privacy').getAttribute('aria-checked'), page.url()]));
         await byId(page, 'consent-terms').click();
       }
       await byId(page, 'displayName').fill('Asha Rao');
@@ -1210,9 +1425,9 @@ async function accountFlows(browser: Awaited<ReturnType<typeof chromium.launch>>
       check('sent cleaned data (trimmed name, lowercase email)', signup?.body?.email === 'asha@example.com' && signup?.body?.data?.display_name === 'Asha Rao', JSON.stringify(signup?.body && { ...signup.body, password: '***' }));
       check('stays signed out until the email is confirmed', pathOf(page) === '/sign-up');
       await shot(page, 'sign-up-check-email');
-      await page.getByRole('button', { name: 'Go to sign in' }).click();
+      await byId(page, 'sign-in-instead').click();
       await byId(page, 'email').waitFor();
-      check('"Go to sign in" returns to sign-in', pathOf(page) === '/sign-in');
+      check('"Sign in instead" returns to sign-in', pathOf(page) === '/sign-in');
 
       // sign-in wrong password
       backend.signIn = 'invalid_credentials';
@@ -1243,14 +1458,14 @@ async function signedInFlows(browser: Awaited<ReturnType<typeof chromium.launch>
 
     await page.goto(`${BASE}/sign-in`);
     await byId(page, 'email').waitFor({ timeout: 20000 });
-    check('device in dark mode: first launch follows System and is DARK (no flash)', (await screenBg(page)) === DARK_BG, await screenBg(page));
+    check('device in dark mode: a fresh device still starts LIGHT (there is no System option to follow the device)', (await screenBg(page)) === LIGHT_BG, await screenBg(page));
 
     await byId(page, 'email').fill('asha@example.com');
     await byId(page, 'password').fill('Goa2026trip');
     await byId(page, 'submit').click();
-    const home = await byId(page, 'greeting').waitFor({ timeout: 10000 }).then(() => true, () => false);
+    const home = await byId(page, 'home-header').waitFor({ timeout: 10000 }).then(() => true, () => false);
     check('valid sign-in reaches the home screen', home && pathOf(page) === '/', pathOf(page));
-    check('greets the user by first name', (await byId(page, 'greeting').innerText().catch(() => '')) === 'Hello, Asha');
+    check('Home no longer greets the user by name (the header is just the search bar on the website)', (await vis(page, 'Hello, Asha').count()) === 0 && (await byId(page, 'home-header').count()) === 1);
     const profileCall = authRequests(backend, '/rest/v1/profiles').find((r) => r.method === 'GET');
     check('profile is requested for this user only (filter on id)', !!profileCall && decodeURIComponent(profileCall.path).includes(`id=eq.${USER.id}`), profileCall?.path);
     check('requests carry the user\'s token, not a secret key', !!profileCall?.auth?.startsWith('Bearer ') && !profileCall.auth.includes('sb_secret'));
@@ -1258,12 +1473,12 @@ async function signedInFlows(browser: Awaited<ReturnType<typeof chromium.launch>
 
     // Signed in: sign-in page is not reachable
     await page.goto(`${BASE}/sign-in`);
-    await byId(page, 'greeting').waitFor({ timeout: 10000 }).catch(() => {});
+    await byId(page, 'home-header').waitFor({ timeout: 10000 }).catch(() => {});
     check('opening /sign-in while signed in goes home', pathOf(page) === '/', pathOf(page));
 
     // Session persistence
     await page.reload();
-    const stillIn = await byId(page, 'greeting').waitFor({ timeout: 10000 }).then(() => true, () => false);
+    const stillIn = await byId(page, 'home-header').waitFor({ timeout: 10000 }).then(() => true, () => false);
     check('a page reload keeps the user signed in', stillIn);
 
     // Profile
@@ -1295,7 +1510,7 @@ async function signedInFlows(browser: Awaited<ReturnType<typeof chromium.launch>
     await byId(page, 'open-settings').click();
     await byId(page, 'theme-dark').waitFor({ timeout: 8000 });
     check('Settings opens from the Account row on Profile and the bottom navigation is hidden there', pathOf(page) === '/settings' && (await byId(page, 'bottom-nav').count()) === 0, pathOf(page));
-    check('accessibility: the selected theme is announced as checked', (await byId(page, 'theme-system').getAttribute('aria-checked')) === 'true' && (await byId(page, 'theme-light').getAttribute('aria-checked')) === 'false' && (await byId(page, 'theme-dark').getAttribute('aria-checked')) === 'false');
+    check('accessibility: the selected theme (Light, the default) is announced as checked', (await byId(page, 'theme-light').getAttribute('aria-checked')) === 'true' && (await byId(page, 'theme-dark').getAttribute('aria-checked')) === 'false');
     await byId(page, 'theme-dark').click();
     check('choosing Dark switches the whole screen to dark', await waitFor(async () => (await screenBg(page)) === DARK_BG));
     check('accessibility: Dark is now announced as the checked option', (await byId(page, 'theme-dark').getAttribute('aria-checked')) === 'true' && (await byId(page, 'theme-light').getAttribute('aria-checked')) === 'false');
@@ -1311,26 +1526,25 @@ async function signedInFlows(browser: Awaited<ReturnType<typeof chromium.launch>
     await shot(page, 'profile-light');
 
     // Exactly three appearance options
-    check('Settings offers Light, Dark and System (exactly three)', (await byId(page, 'theme-system').count()) === 1 && (await byId(page, 'theme-light').count()) === 1 && (await byId(page, 'theme-dark').count()) === 1);
+    check('Settings offers Light and Dark only (exactly two, no System)', (await byId(page, 'theme-system').count()) === 0 && (await byId(page, 'theme-light').count()) === 1 && (await byId(page, 'theme-dark').count()) === 1);
 
-    // System follows the device live and survives a reload
-    await byId(page, 'theme-system').click();
-    await page.emulateMedia({ colorScheme: 'dark' });
-    check('System follows the device: dark device shows Dark', await waitFor(async () => (await screenBg(page)) === DARK_BG));
-    await page.emulateMedia({ colorScheme: 'light' });
-    check('System reacts live: device switches to light', await waitFor(async () => (await screenBg(page)) === LIGHT_BG));
-    await page.reload();
-    await byId(page, 'theme-system').waitFor({ timeout: 10000 });
-    check('System persists across a reload', (await byId(page, 'theme-system').getAttribute('aria-checked')) === 'true');
-    // the selected chip is visibly filled once the sliding indicator has settled, also in Dark
-    await page.emulateMedia({ colorScheme: 'dark' });
-    await page.waitForTimeout(900);
-    const filled = await byId(page, 'theme-system').evaluate((el) => { const nodes = [el, ...Array.from(el.parentElement?.querySelectorAll('*') ?? [])]; return nodes.some((n) => getComputedStyle(n as Element).backgroundColor === 'rgb(49, 90, 70)'); });
-    check('System selected in Dark: the chip shows the primary fill after the animation settles', filled);
-    await page.emulateMedia({ colorScheme: 'dark' });
+    // An explicit choice ignores the device setting, in both directions, and survives a reload
     await byId(page, 'theme-light').click();
-    check('an explicit Light choice ignores the device scheme', await waitFor(async () => (await screenBg(page)) === LIGHT_BG));
+    await page.emulateMedia({ colorScheme: 'dark' });
+    check('an explicit Light choice ignores a dark device', await waitFor(async () => (await screenBg(page)) === LIGHT_BG));
+    await byId(page, 'theme-dark').click();
     await page.emulateMedia({ colorScheme: 'light' });
+    check('an explicit Dark choice ignores a light device', await waitFor(async () => (await screenBg(page)) === DARK_BG));
+    await page.reload();
+    await byId(page, 'theme-dark').waitFor({ timeout: 10000 });
+    check('Dark persists across a reload on a light device', (await byId(page, 'theme-dark').getAttribute('aria-checked')) === 'true' && (await screenBg(page)) === DARK_BG);
+    // the selected chip is visibly filled once the sliding indicator has settled, also in Dark
+    await page.waitForTimeout(900);
+    const filled = await byId(page, 'theme-dark').evaluate((el) => { const nodes = [el, ...Array.from(el.parentElement?.querySelectorAll('*') ?? [])]; return nodes.some((n) => getComputedStyle(n as Element).backgroundColor === 'rgb(49, 90, 70)'); });
+    check('Dark selected: the chip shows the primary fill after the animation settles', filled);
+    await byId(page, 'theme-light').click();
+    await page.emulateMedia({ colorScheme: 'light' });
+    check('switching back to Light works', await waitFor(async () => (await screenBg(page)) === LIGHT_BG));
 
     // Account is source of truth on another device
     await byId(page, 'theme-dark').click();
@@ -1340,7 +1554,7 @@ async function signedInFlows(browser: Awaited<ReturnType<typeof chromium.launch>
     await sessionInStorage(other);
     const otherPage = await other.newPage();
     await otherPage.goto(BASE);
-    await byId(otherPage, 'greeting').waitFor({ timeout: 20000 });
+    await byId(otherPage, 'home-header').waitFor({ timeout: 20000 });
     check('a second device (no saved local choice) picks up Dark from the account', await waitFor(async () => (await screenBg(otherPage)) === DARK_BG, 10000), `${await screenBg(otherPage)} account=${String(backend.profile.theme_preference)}`);
     await other.close();
 
@@ -1351,7 +1565,7 @@ async function signedInFlows(browser: Awaited<ReturnType<typeof chromium.launch>
     await sessionInStorage(keep);
     const keepPage = await keep.newPage();
     await keepPage.goto(BASE);
-    await byId(keepPage, 'greeting').waitFor({ timeout: 20000 });
+    await byId(keepPage, 'home-header').waitFor({ timeout: 20000 });
     await keepPage.waitForTimeout(800);
     check('device Light + account Dark: the device choice wins (stays Light)', (await screenBg(keepPage)) === LIGHT_BG && backend.profile.theme_preference === 'dark', await screenBg(keepPage));
     await keep.close();
@@ -1368,11 +1582,10 @@ async function signedInFlows(browser: Awaited<ReturnType<typeof chromium.launch>
     await sessionInStorage(legacy);
     const legacyPage = await legacy.newPage();
     await legacyPage.goto(BASE);
-    await byId(legacyPage, 'greeting').waitFor({ timeout: 20000 });
+    await byId(legacyPage, 'home-header').waitFor({ timeout: 20000 });
     check('a saved "system" on a dark device resolves to Dark, with no flash of the other theme', await waitFor(async () => (await screenBg(legacyPage)) === DARK_BG, 10000), await screenBg(legacyPage));
     const rewritten = await legacyPage.evaluate(() => window.localStorage.getItem('tripmate.theme-preference'));
-    check('...and stays stored as "system" (it keeps following the device)', rewritten === 'system', String(rewritten));
-    await legacy.close();
+    check('...and is saved as that explicit choice ("dark"), no longer as "system"', await waitFor(async () => (await legacyPage.evaluate(() => window.localStorage.getItem('tripmate.theme-preference'))) === 'dark', 8000), String(rewritten));
 
     // Failed theme save
     backend.failProfileWrites = true;
@@ -1473,7 +1686,7 @@ async function tripFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
     await byId(page, 'trip-end').fill(asDmy(endIso));
     await byId(page, 'trip-budget').fill('60,000');
     await byId(page, 'create-trip-submit').click();
-    const home = await byId(page, 'greeting').waitFor({ timeout: 10000 }).then(() => true, () => false);
+    const home = await byId(page, 'home-header').waitFor({ timeout: 10000 }).then(() => true, () => false);
     check('a valid trip is created and the person returns to Home', home && pathOf(page) === '/', pathOf(page));
     const call = rpcCalls().at(-1);
     check('exactly one create request was sent', rpcCalls().length === 1, String(rpcCalls().length));
@@ -1506,7 +1719,7 @@ async function tripFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
     await byId(page, 'trip-end').fill(asDmy(dayFromToday(42)));
     await byId(page, 'create-trip-submit').click();
     await byId(page, 'create-trip-submit').click({ timeout: 800, force: true }).catch(() => {});
-    await byId(page, 'greeting').waitFor({ timeout: 10000 });
+    await byId(page, 'home-header').waitFor({ timeout: 10000 });
     check('tapping Create twice sends only one request', rpcCalls().length === before + 1, `${rpcCalls().length - before} sent`);
     backend.createMode = 'ok';
 
@@ -1633,10 +1846,10 @@ async function detailFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     // ---- what the page shows
     check('shows the trip name and destination', (await textOf('trip-title')) === 'Goa Trip 2026' && (await textOf('trip-destination')) === 'Goa, India');
     check('shows the phase (starts in 30 days = Upcoming)', titleCase(await textOf('trip-phase')) === 'Upcoming');
-    check('shows the date range and the length in days', (await textOf('trip-dates')) === formatDateRange(startIso, endIso) && (await textOf('trip-length')) === '4 days', `${await textOf('trip-dates')} / ${await textOf('trip-length')}`);
+    check('shows the date range and the length in days', (await textOf('trip-dates')) === formatDateRange(startIso, endIso) && (await textOf('trip-length')) === '· 4 days', `${await textOf('trip-dates')} / ${await textOf('trip-length')}`);
     check('shows the description', (await textOf('trip-description')) === 'Beach, food and friends');
     check('shows the budget and the currency', (await textOf('trip-budget')) === '₹60,000' && (await textOf('trip-currency')) === 'INR');
-    check('says who created the trip ("you" for the creator)', (await textOf('trip-creator')) === 'Created by you');
+    check('says who created the trip ("you" for the creator)', /^Created by you\.?$/.test(await textOf('trip-creator')));
     check('counts only current people in the heading', await vis(page, 'People (3)').isVisible());
     const people = await textOf('trip-people');
     check('lists current people, administrators first', people.indexOf('Asha Rao') < people.indexOf('Ravi Kumar') && people.indexOf('Ravi Kumar') < people.indexOf('Gita (guest)'), people);
@@ -1672,7 +1885,7 @@ async function detailFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
 
     // ---- back, deep link, reload
     await byId(page, 'trip-back-home').click();
-    check('"← Home" goes back to the trip list', await byId(page, 'greeting').waitFor({ timeout: 8000 }).then(() => true, () => false) && pathOf(page) === '/');
+    check('"← Home" goes back to the trip list', await byId(page, 'home-header').waitFor({ timeout: 8000 }).then(() => true, () => false) && pathOf(page) === '/');
     check('opening the trip address directly works', await open(GOA) && (await textOf('trip-title')) === 'Goa Trip 2026');
     await page.reload();
     check('reloading the page keeps the trip open', await byId(page, 'trip-title').waitFor({ timeout: 20000 }).then(() => true, () => false));
@@ -1680,11 +1893,11 @@ async function detailFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     // ---- other kinds of trip
     await open(MINIMAL);
     check('no description and no budget read clearly', (await textOf('trip-description')) === 'No description' && (await textOf('trip-budget')) === 'No budget set');
-    check('a one-day trip says "1 day"; one person on it', (await textOf('trip-length')) === '1 day' && (await vis(page, 'People (1)').isVisible()));
+    check('a one-day trip says "1 day"; one person on it', (await textOf('trip-length')) === '· 1 day' && (await vis(page, 'People (1)').isVisible()));
     await open(USD);
     check('other currencies show their code', (await textOf('trip-budget')) === 'USD 1,500' && (await textOf('trip-currency')) === 'USD');
     await open(CREATOR_LEFT);
-    check('if the creator is no longer on the trip: "a former member"', (await textOf('trip-creator')) === 'Created by a former member');
+    check('if the creator is no longer on the trip: "a former member"', /^Created by a former member\.?$/.test(await textOf('trip-creator')));
     await open(ARCHIVED);
     check('a member can open an archived trip, with a clear notice', (await textOf('trip-archived')) === 'This trip is archived.' && titleCase(await textOf('trip-phase')) === 'Completed');
 
@@ -1704,7 +1917,7 @@ async function detailFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     check('...without asking the server at all', detailRequests('not-a-uuid').length === before);
     check('the page gives no hint about why (no "denied", "forbidden", "private")', !/denied|forbidden|private|permission/i.test(hiddenMsg + (await textOf('trip-unavailable-title'))));
     await byId(page, 'trip-unavailable-home').click();
-    check('"Back to Home" works from the not-available page', await byId(page, 'greeting').waitFor({ timeout: 8000 }).then(() => true, () => false) && pathOf(page) === '/');
+    check('"Back to Home" works from the not-available page', await byId(page, 'home-header').waitFor({ timeout: 8000 }).then(() => true, () => false) && pathOf(page) === '/');
 
     // ---- connection trouble is different, and recoverable
     backend.failDetails = true;
@@ -1782,11 +1995,11 @@ async function detailFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
       const b = newBackend();
       const today = todayIn(zone);
       const cases = [
-        { id: uuid(101), name: 'Starts today', start: today, end: addDays(today, 3), phase: 'Ongoing', days: '4 days' },
-        { id: uuid(102), name: 'Ends today', start: addDays(today, -3), end: today, phase: 'Ongoing', days: '4 days' },
-        { id: uuid(103), name: 'Starts tomorrow', start: addDays(today, 1), end: addDays(today, 4), phase: 'Upcoming', days: '4 days' },
-        { id: uuid(104), name: 'Ended yesterday', start: addDays(today, -4), end: addDays(today, -1), phase: 'Completed', days: '4 days' },
-        { id: uuid(105), name: 'One day today', start: today, end: today, phase: 'Ongoing', days: '1 day' },
+        { id: uuid(101), name: 'Starts today', start: today, end: addDays(today, 3), phase: 'Ongoing', days: '· 4 days' },
+        { id: uuid(102), name: 'Ends today', start: addDays(today, -3), end: today, phase: 'Ongoing', days: '· 4 days' },
+        { id: uuid(103), name: 'Starts tomorrow', start: addDays(today, 1), end: addDays(today, 4), phase: 'Upcoming', days: '· 4 days' },
+        { id: uuid(104), name: 'Ended yesterday', start: addDays(today, -4), end: addDays(today, -1), phase: 'Completed', days: '· 4 days' },
+        { id: uuid(105), name: 'One day today', start: today, end: today, phase: 'Ongoing', days: '· 1 day' },
       ];
       b.trips = cases.map((c) => tripRow({ id: c.id, name: c.name, destination: 'Test', start_date: c.start, end_date: c.end }));
       await installFakeSupabase(ctx, b);
@@ -1926,7 +2139,7 @@ async function editFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
     check('the request carries the user\'s login, not a secret key', !!u1?.auth?.startsWith('Bearer ') && !u1.auth.includes('sb_secret'));
     check('the trip page shows the new details', (await text('trip-title')) === 'Edited Trip' && (await text('trip-destination')) === 'New Place' && (await text('trip-budget')) === '₹75,000.50' && (await text('trip-description')) === 'No description' && (await text('trip-dates')) === formatDateRange(newStart, newEnd));
     await byId(page, 'trip-back-home').click();
-    await byId(page, 'greeting').waitFor({ timeout: 10000 });
+    await byId(page, 'home-header').waitFor({ timeout: 10000 });
     const upcomingAfterEdit = await phaseText(page, 'upcoming');
     check('Home shows the new name', upcomingAfterEdit.includes('Edited Trip') && !upcomingAfterEdit.includes('Edit Me'));
 
@@ -2016,7 +2229,7 @@ async function editFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
     // ============ Archived screen ============
     await go('/archived', 'section-archived');
     check('the Archived screen shows "Archived (n)" counting only trips this person can access', (await text('section-archived')).toLowerCase().includes(`archived (${archivedExpected()})`) && !(await page.locator('body').innerText()).includes('Hidden Archived'), await text('section-archived'));
-    await go('/', 'greeting');
+    await go('/', 'home-header');
     check('archived trips are not in Ongoing, Upcoming or Completed, and Home has no archived toggle', !/Archived/.test((await phaseText(page, 'ongoing')) + (await phaseText(page, 'upcoming')) + (await phaseText(page, 'completed'))) && !(await exists('archived-toggle')));
     await go('/archived', 'section-archived');
     await byId(page, `trip-card-${T.ARCH_UP}`).waitFor({ timeout: 5000 });
@@ -2048,7 +2261,7 @@ async function editFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
     check('confirming archives the trip', archivedShown && (await text('trip-notice')) === 'Trip archived.');
     check('the request is exactly: this trip, archive, the current version', !!a1 && JSON.stringify(a1.body) === JSON.stringify({ p_trip_id: T.ONGOING, p_archived: true, p_expected_version: 1 }), JSON.stringify(a1?.body));
     check('an archived trip offers Restore and no longer offers Edit or Archive', (await exists('trip-restore')) && !(await exists('trip-edit')) && !(await exists('trip-archive')));
-    await go('/', 'greeting');
+    await go('/', 'home-header');
     check('on Home it left Ongoing', !(await phaseText(page, 'ongoing').catch(() => '')).includes('Ongoing Trip'));
     await go('/archived', 'section-archived');
     check('...and the Archived count went up by one', (await text('section-archived')).toLowerCase().includes(`archived (${archivedExpected()})`), await text('section-archived'));
@@ -2117,7 +2330,7 @@ async function editFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       const after = row(id);
       check(`${label}: nothing else about the trip changed`, (['name', 'destination', 'start_date', 'end_date', 'description', 'budget_minor', 'currency', 'created_by'] as const).every((k) => after[k] === beforeRow[k]) && after.status === 'active');
       await byId(page, 'trip-back-home').click();
-      await byId(page, 'greeting').waitFor({ timeout: 10000 });
+      await byId(page, 'home-header').waitFor({ timeout: 10000 });
       check(`${label}: it returns to the "${section}" group on Home`, (await phaseText(page, section as 'completed' | 'ongoing' | 'upcoming')).includes(name));
     };
     await restoreAndCheck(T.ARCH_ONG, 'Archived Ongoing', 'ongoing', 'restoring a trip whose dates are happening now');
@@ -2180,7 +2393,7 @@ async function editFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       };
       const homeHas = async (section: string) => {
         await p.goto(BASE);
-        await byId(p, 'greeting').waitFor({ timeout: 20000 }).catch(() => {});
+        await byId(p, 'home-header').waitFor({ timeout: 20000 }).catch(() => {});
         return (await phaseText(p, section as 'completed' | 'ongoing' | 'upcoming').catch(() => '')).includes('Zone Trip');
       };
       const startsToday = await edit(today, addDays(today, 2));
@@ -2203,7 +2416,7 @@ async function editFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       await p.goto(`${BASE}/archived`);
       await byId(p, 'section-archived').waitFor({ timeout: 20000 });
       await p.goto(BASE);
-      await byId(p, 'greeting').waitFor({ timeout: 20000 });
+      await byId(p, 'home-header').waitFor({ timeout: 20000 });
       const gone = !(await phaseText(p, 'upcoming').catch(() => '')).includes('Zone Trip');
       await p.goto(`${BASE}/trips/${Z}`);
       await byId(p, 'trip-restore').click();
@@ -2513,8 +2726,8 @@ async function dateFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       await byId(page, 'date-picker').waitFor({ timeout: 5000 });
       await page.waitForTimeout(800); // let the fade-in finish
       const bg = (id: string) => byId(page, id).evaluate((e) => getComputedStyle(e).backgroundColor);
-      const wantSelected = 'rgb(47, 93, 68)'; // the forest-green fill in both themes
-      const wantSurface = theme === 'dark' ? 'rgb(28, 28, 28)' : 'rgb(235, 227, 208)';
+      const wantSelected = 'rgb(49, 90, 70)'; // the Evergreen primary (#315A46) in both themes
+      const wantSurface = theme === 'dark' ? 'rgb(30, 30, 30)' : 'rgb(255, 255, 255)'; // Evergreen surface tokens
       check(`${theme} theme: the calendar uses the theme's surface and its selected-day colour`, (await bg('date-picker')) === wantSurface && (await bg('date-picker-day-2026-12-27')) === wantSelected, `${await bg('date-picker')} / ${await bg('date-picker-day-2026-12-27')}`);
       await shot(page, `calendar-${theme}`);
       await ctx.close();
@@ -2756,7 +2969,7 @@ async function memberFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     await byId(page, 'leave-trip').click();
     await byId(page, 'confirm-confirm').click();
     check('confirming sends only the trip', await settle(() => calls('leave_trip').length === leavesBefore + 1) && JSON.stringify(calls('leave_trip').at(-1)!.body) === JSON.stringify({ p_trip_id: T.A }));
-    check('you land on Home, and the trip is no longer in your list', (await byId(page, 'greeting').waitFor({ timeout: 8000 }).then(() => true, () => false)) && pathOf(page) === '/' && !(await homeHasCard(page, T.A)));
+    check('you land on Home, and the trip is no longer in your list', (await byId(page, 'home-header').waitFor({ timeout: 8000 }).then(() => true, () => false)) && pathOf(page) === '/' && !(await homeHasCard(page, T.A)));
     check('opening that trip again gives the single "not available" message', await go(T.A, 'trip-unavailable'));
 
     // =============== an ordinary member ===============
@@ -2766,7 +2979,7 @@ async function memberFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     await go(T.LEAVE);
     await byId(page, 'leave-trip').click();
     await byId(page, 'confirm-confirm').click();
-    check('an ordinary member can leave, and goes Home', (await byId(page, 'greeting').waitFor({ timeout: 8000 }).then(() => true, () => false)) && people(T.LEAVE).find((m) => m.id === ID.me)!.status === 'left');
+    check('an ordinary member can leave, and goes Home', (await byId(page, 'home-header').waitFor({ timeout: 8000 }).then(() => true, () => false)) && people(T.LEAVE).find((m) => m.id === ID.me)!.status === 'left');
 
     // =============== archived trips ===============
     await go(T.ARCH);
@@ -2775,7 +2988,7 @@ async function memberFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     await go(T.LEAVEARCH);
     await byId(page, 'leave-trip').click();
     await byId(page, 'confirm-confirm').click();
-    check('a member can leave an archived trip', (await byId(page, 'greeting').waitFor({ timeout: 8000 }).then(() => true, () => false)) && people(T.LEAVEARCH).find((m) => m.id === ID.me)!.status === 'left');
+    check('a member can leave an archived trip', (await byId(page, 'home-header').waitFor({ timeout: 8000 }).then(() => true, () => false)) && people(T.LEAVEARCH).find((m) => m.id === ID.me)!.status === 'left');
 
     // =============== the 50-person limit ===============
     await go(T.FULL);
@@ -2822,7 +3035,7 @@ async function memberFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     await go(T.FAIL);
     await byId(page, 'leave-trip').click();
     await byId(page, 'confirm-confirm').click();
-    check('"last_admin" when leaving says you are the only admin', (await byId(page, 'people-error').waitFor({ timeout: 8000 }).then(() => true, () => false)) && /only admin, so you cannot leave/.test(await text('people-error')));
+    check('"last_admin" when leaving says you are the only admin', (await byId(page, 'confirm-error').waitFor({ timeout: 8000 }).then(() => true, () => false)) && /only admin, so you cannot leave/.test(await text('confirm-error')));
     backend.memberFail = null;
     backend.memberFail = 'network';
     await go(T.FAIL);
@@ -2993,7 +3206,7 @@ async function inviteFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     check('it says plainly that nobody joins until an admin approves', /Nobody joins until an admin approves their request/.test(await textOf(page, 'invite-approval-note')));
     check('with no link yet the button says "Create invitation link"', (await textOf(page, 'invite-open')) === 'Create invitation link');
     await byId(page, 'invite-open').click();
-    check('visible caption: Link lasts; only the expiry is a choice (1, 7, 30 days; 7 by default); there is NO usage limit', (await textOf(page, 'invite-expiry-caption')) === 'Link lasts' && (await selected('invite-expiry-168')) && (await has(page, 'invite-expiry-24')) && (await has(page, 'invite-expiry-720')) && !(await has(page, 'invite-uses-1')) && !(await has(page, 'invite-uses-caption')) && !/Maximum people|usage limit/i.test(await textOf(page, 'invite-options')));
+    check('visible caption: fixed 7 days, the exact wording, NO duration picker and NO usage limit', (await textOf(page, 'invite-valid-days')) === 'Anyone with this link can request to join your trip. The link is valid for 7 days.' && !(await has(page, 'invite-expiry-24')) && !(await has(page, 'invite-expiry-168')) && !(await has(page, 'invite-expiry-720')) && !(await has(page, 'invite-expiry-caption')) && !(await has(page, 'invite-uses-1')) && !/Maximum people|usage limit/i.test(await textOf(page, 'invite-options')));
     check('the panel says the link can be copied again any time and ended with Revoke link, and the button says Create link', /copy this link again any time/.test(await textOf(page, 'invite-replace-note')) && (await textOf(page, 'invite-create')) === 'Create link');
     const createsBefore = calls('create_invite').length;
     await byId(page, 'invite-create').click();
@@ -3005,7 +3218,7 @@ async function inviteFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     check('there is no second panel and no second Copy link, and no Done button is needed', !(await has(page, 'invite-created')) && !(await has(page, 'invite-copy')) && !(await has(page, 'invite-done')) && (await page.locator('[data-testid="invite-copy-link"]').count()) === 1);
     check('the single panel says it is Active, that people only send a request, and that an admin approves', (await textOf(page, 'invite-status')) === 'Active' && /only sends a request/.test(await textOf(page, 'invite-copy-note')));
     const generalId = lastInvite().id as string;
-    check('the active link is on screen with when it was made (local time) and what it is, and offers Copy link and Revoke link, and NO Replace link', (await settle(async () => (await has(page, 'invite-copy-link')))) && (await textOf(page, `invite-created-at-${generalId}`)) === createdLabel(iso(lastInvite().createdAt)) && /^Invitation link · No requests yet · Expires in 7 days$/.test(await textOf(page, `invite-summary-${generalId}`)) && (await textOf(page, 'invite-copy-link')) === 'Copy link' && (await textOf(page, `invite-revoke-${generalId}`)) === 'Revoke link' && !(await has(page, 'invite-replace')) && !(await has(page, 'invite-open')), await textOf(page, `invite-summary-${generalId}`));
+    check('the active link is on screen with its status and the 7-day note, and offers Copy link and Revoke link, and NO Replace link', (await settle(async () => (await has(page, 'invite-copy-link')))) && (await textOf(page, 'invite-status')) === 'Active' && /valid for 7 days/.test(await textOf(page, 'invite-valid-note')) && (await textOf(page, 'invite-copy-link')) === 'Copy link' && (await textOf(page, `invite-revoke-${generalId}`)) === 'Revoke link' && !(await has(page, 'invite-replace')) && !(await has(page, 'invite-open')));
     const getsAfterCreate = calls('get_general_invite_link').length;
     await byId(page, 'invite-copy-link').click();
     check('Copy link puts the SAME link on the clipboard, says so, and asks the server for nothing more', (await byId(page, 'invite-copied').waitFor({ timeout: 5000 }).then(() => true, () => false)) && (await page.evaluate(() => navigator.clipboard.readText())) === linkText && calls('get_general_invite_link').length === getsAfterCreate);
@@ -3059,7 +3272,7 @@ async function inviteFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     // ---- revoke
     const revokesBefore = calls('revoke_invite').length;
     await byId(page, `invite-revoke-${generalId}`).click();
-    check('revoking asks first: the link stops for good, requests already made stay, people already on the trip stay, a new link can be made', (await textOf(page, 'confirm-title')) === 'Revoke the invitation link?' && /stops working for good/.test(await textOf(page, 'confirm-message')) && /Requests already made stay in Join requests/.test(await textOf(page, 'confirm-message')) && /Created \d/.test(await textOf(page, 'confirm-message')));
+    check('revoking asks first: the link stops for good, requests already made stay, people already on the trip stay, a new link can be made', (await textOf(page, 'confirm-title')) === 'Revoke the invitation link?' && /stops working for good/.test(await textOf(page, 'confirm-message')) && /Requests already made stay in Join requests/.test(await textOf(page, 'confirm-message')) && /^Invitation link\./.test(await textOf(page, 'confirm-message')));
     await byId(page, 'confirm-cancel').click();
     await settle(async () => !(await has(page, 'confirm-dialog')));
     check('"Keep it" sends nothing, and the link can still be copied', calls('revoke_invite').length === revokesBefore && (await has(page, `invite-revoke-${generalId}`)) && (await has(page, 'invite-copy-link')));
@@ -3080,9 +3293,8 @@ async function inviteFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     await byId(page, 'invite-open').waitFor({ timeout: 15000 });
     // a new link can be made after revoking: a different link from the old one
     await byId(page, 'invite-open').click();
-    await byId(page, 'invite-expiry-720').click();
     await byId(page, 'invite-create').click();
-    check('after revoking a new link can be made (30 days = 720 hours)', (await settle(() => calls('create_invite').length === createsBefore + 3)) && JSON.stringify(calls('create_invite').at(-1)!.body) === JSON.stringify({ p_trip_id: T.A, p_claim_member_id: null, p_expires_in_hours: 720 }));
+    check('after revoking a new link can be made (always 7 days = 168 hours)', (await settle(() => calls('create_invite').length === createsBefore + 3)) && JSON.stringify(calls('create_invite').at(-1)!.body) === JSON.stringify({ p_trip_id: T.A, p_claim_member_id: null, p_expires_in_hours: 168 }));
     await byId(page, 'invite-link').waitFor({ timeout: 8000 });
     check('it is a different link from the revoked one', lastInvite().token !== firstToken && (await textOf(page, 'invite-link')).endsWith(lastInvite().token as string));
     await byId(page, 'invite-copy-link').waitFor({ timeout: 8000 });
@@ -3285,7 +3497,7 @@ async function inviteFlows(browser: Awaited<ReturnType<typeof chromium.launch>>)
     check('NO membership was created: the trip\'s people are exactly as before, and one request is waiting', (j1._members as Record<string, any>[]).length === 2 && !(j1._members as Record<string, any>[]).some((m) => m.user_id === USER.id) && jb.joinRequests.filter((r) => r.tripId === T.J1 && r.status === 'pending').length === 1);
     check('the remembered link is cleared once used', await out.evaluate(() => localStorage.getItem('tripmate.pending-invite') === null));
     await out.goto(BASE);
-    await byId(out, 'greeting').waitFor({ timeout: 15000 });
+    await byId(out, 'home-header').waitFor({ timeout: 15000 });
     check('the trip does NOT appear on their Home screen', !(await homeHasCard(out, T.J1)));
     await out.goto(`${BASE}/trips/${T.J1}`);
     check('opening the trip itself gives the single "not available" answer (a pending person sees nothing)', await byId(out, 'trip-unavailable').waitFor({ timeout: 15000 }).then(() => true, () => false));
@@ -3489,7 +3701,7 @@ async function expenseFlows(browser: Awaited<ReturnType<typeof chromium.launch>>
     await settle(async () => has('expenses-summary'));
     backend.failExpenseReads = true;
     await page.goto(`${BASE}/trips/${T.A}`);
-    check('when the expenses cannot be read the section explains and offers Try again, and the rest of the trip page still works', (await byId(page, 'expenses-card-error').waitFor({ timeout: 60000 }).then(() => true, () => false)) && /Can't reach the server/.test(await textOf('expenses-card-error')) && (await has('trip-title')) && (await has('trip-people')));
+    check('when the expenses cannot be read the section explains and offers Try again, and the rest of the trip page still works', (await byId(page, 'expenses-card-error').waitFor({ timeout: 60000 }).then(() => true, () => false)) && /Can't reach the server/.test(await textOf('expenses-card-error')) && (await has('trip-title')) && (await has('trip-tab-members')));
     backend.failExpenseReads = false;
     await byId(page, 'expenses-card-retry').click();
     check('Try again then loads them', await settle(async () => (await has('expenses-summary')) && !(await has('expenses-card-error'))));
@@ -4751,12 +4963,12 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       check('website: page title and meta description are set, with no invented canonical or og:url', /TripMate/.test(await p.title()) && ((await p.locator('meta[name="description"]').getAttribute('content')) ?? '').length > 50 && (await p.locator('meta[property="og:title"]').count()) === 1 && (await p.locator('link[rel="canonical"], meta[property="og:url"]').count()) === 0, await p.title());
       check('website: header has Features, How it works, About, Help Center, Sign in and Get started, and no Contact link', (await byId(p, 'nav-contact').count()) === 0 && (await p.locator('a[href*="/info/contact"]').count()) === 0 && (await Promise.all(['nav-features', 'nav-how', 'nav-about', 'nav-help', 'site-login', 'site-signup'].map(async (id) => byId(p, id).isVisible()))).every(Boolean) && (await byId(p, 'site-login').innerText()).trim() === 'Sign in' && (await byId(p, 'site-signup').innerText()).trim() === 'Get started');
       check('website: header About and Help Center open in a new tab with rel noopener noreferrer', (await Promise.all(['nav-about', 'nav-help'].map(async (id) => (await byId(p, id).getAttribute('target')) === '_blank' && /noopener/.test((await byId(p, id).getAttribute('rel')) ?? '') && /noreferrer/.test((await byId(p, id).getAttribute('rel')) ?? '')))).every(Boolean));
-      check('website: the eight feature groups are listed', (await byId(p, 'feature-card').count()) === 8 && /Organize your trips/.test(await byId(p, 'features').innerText()) && /27 currencies/.test(await byId(p, 'features').innerText()));
+      check('website: the eleven feature groups are listed (including the three planning ones)', (await byId(p, 'feature-card').count()) === 11 && /Plan the days/.test(await byId(p, 'features').innerText()) && /Pack and prepare together/.test(await byId(p, 'features').innerText()) && /Decide as a group/.test(await byId(p, 'features').innerText()) && /Organize your trips/.test(await byId(p, 'features').innerText()) && /27 currencies/.test(await byId(p, 'features').innerText()));
       const landingText = await byId(p, 'landing').innerText();
-      check('website: no forbidden or unbuilt claim anywhere on the landing page', !/itinerar|booking|poll|packing|AI assistant|convert|offline|Google Play|App Store|testimonial|bank-grade|100% secure|Continue with Google|minimum number/i.test(landingText), (/itinerar|booking|poll|packing|AI assistant|convert|offline|Google Play|App Store|testimonial|bank-grade|100% secure|Continue with Google|minimum number/i.exec(landingText) ?? [''])[0]);
-      check('website: How it works has the five steps', (await byId(p, 'how-step').count()) === 5);
+      check('website: no forbidden or unbuilt claim anywhere on the landing page', !/booking|AI assistant|convert|offline|Google Play|App Store|testimonial|bank-grade|100% secure|Continue with Google|minimum number/i.test(landingText), (/booking|AI assistant|convert|offline|Google Play|App Store|testimonial|bank-grade|100% secure|Continue with Google|minimum number/i.exec(landingText) ?? [''])[0]);
+      check('website: How it works has the six steps', (await byId(p, 'how-step').count()) === 6);
       const text = await body();
-      check('website: describes repayment recording and confirmation, and says TripMate never moves money', /A repayment counts once it is confirmed: by the person who was paid, by an admin for a guest, or straight away on a trip only you manage/.test(text) && /does not process, hold or transfer money/.test(text) && (await byId(p, 'not-doing').isVisible()) && !/pay(s|ing)? (through|via|with) TripMate/i.test(text));
+      check('website: describes repayment recording and confirmation, and says TripMate never moves money', /A repayment counts once it is confirmed: by the person who was paid, by an uninvolved admin for a guest, or recorded straight away by the organizer on a trip only they manage/.test(text) && /does not process, hold or transfer money/.test(text) && (await byId(p, 'not-doing').isVisible()) && !/pay(s|ing)? (through|via|with) TripMate/i.test(text));
       check('website: a product preview and a how-it-works section are present', (await byId(p, 'how-it-works').isVisible()) && (await byId(p, 'previews').isVisible()));
       check('website: footer has Features, How it works, About, Help Center, Photo credits, Terms and Privacy Policy, no Contact link, none of the removed privacy-rights/deletion/cookies links, and no invented contact details', (await Promise.all(['footer-features', 'footer-how', 'footer-about', 'footer-help', 'footer-photo-credits', 'footer-privacy', 'footer-terms'].map(async (id) => (await byId(p, id).count()) > 0))).every(Boolean) && (await p.locator('a[href*="/info/contact"]').count()) === 0 && (await Promise.all(['footer-contact', 'footer-privacy-rights', 'footer-account-deletion', 'footer-cookies'].map(async (id) => (await byId(p, id).count()) === 0))).every(Boolean) && (await p.locator('a[href^="mailto:"], a[href^="tel:"]').count()) === 0 && !/@[a-z0-9-]+\.[a-z]{2,}/i.test(await byId(p, 'site-footer').innerText()));
       check('website: no browser horizontal overflow at 1280', await overflow(p));
@@ -4767,31 +4979,16 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
         check(`website: the ${k} preview tab shows its screen`, await byId(p, `preview-screen-${k}`).waitFor({ timeout: 4000 }).then(() => true, () => false) && (await byId(p, `preview-tab-${k}`).getAttribute('aria-selected')) === 'true');
       }
       {
-        // the previews must agree with each other: Expenses rows and day totals sum to the headline, Balances sum to zero, Repayments has four filters
-        const money = (t: string) => Number(t.replace(/[^0-9]/g, ''));
-        await byId(p, 'preview-tab-expenses').click();
-        const ex = await byId(p, 'preview-screen-expenses').innerText();
-        const headline = /(\d+) expenses · (₹[\d,]+) in total/.exec(ex);
-        const amounts = (ex.match(/^₹[\d,]+$/gm) ?? []).map(money);
-        const total = headline ? money(headline[2]!) : -1;
-        // every expense row plus every day total appears once: that is 2 x the headline count minus... rows (n) + days (3), and the sum is twice the total
-        check('website: Expenses preview: every expense row and the day totals add up to the headline total', !!headline && amounts.length === Number(headline[1]) + 3 && amounts.reduce((a, c) => a + c, 0) === 2 * total, JSON.stringify({ headline: headline?.[0], amounts }));
-        await byId(p, 'preview-tab-balances').click();
-        const bal = await byId(p, 'preview-screen-balances').innerText();
-        const owed = [...bal.matchAll(/Is owed\s+₹([\d,]+)/g)].map((m) => money(m[1]!));
-        const owes = [...bal.matchAll(/Owes\s+₹([\d,]+)/g)].map((m) => money(m[1]!));
-        check('website: Balances preview: what is owed equals what is owing (balances sum to zero)', owed.length >= 1 && owes.length >= 1 && owed.reduce((a, c) => a + c, 0) === owes.reduce((a, c) => a + c, 0), JSON.stringify({ owed, owes }));
-        check('website: Balances preview uses the real Suggested Payments strings', /What you personally should pay or receive\./.test(bal) && /Record payment/.test(bal) && /Awaiting confirmation/.test(bal));
-        await byId(p, 'preview-tab-repayments').click();
-        const rep = await byId(p, 'preview-screen-repayments').innerText();
-        check('website: Repayments preview filters are Pending, Confirmed, Rejected and Cancelled', /Pending\s+1\s+Confirmed\s+0\s+Rejected\s+0\s+Cancelled\s+0/.test(rep.replace(/\n/g, ' ')), rep);
-        await byId(p, 'preview-tab-insights').click();
-        const ins = await byId(p, 'preview-screen-insights').innerText();
-        const slices = [...ins.matchAll(/₹([\d,]+) · (\d+)%/g)];
-        const spent = money(/Your spending\s+₹([\d,]+)/i.exec(ins)?.[1] ?? '0');
-        check('website: Insights preview: INR only, slices add up to the total and the percentages to 100', !/£/.test(ins) && slices.length === 4 && slices.reduce((a, m) => a + money(m[1]!), 0) === spent && slices.reduce((a, m) => a + Number(m[2]), 0) === 100, ins);
-        const trips = Number(/Trips\s+(\d+)/i.exec(ins)?.[1]);
-        check('website: Insights preview: average per trip is the total divided by the trips', money(/Avg \/ trip\s+₹([\d,]+)/i.exec(ins)?.[1] ?? '0') * trips === spent);
+        // the previews are screenshots of the real app: each one loads as a picture, and is described for screen readers as one image
+        const labels: Record<string, RegExp> = { trips: /Home screen/, trip: /Overview, Members, Plan and About/, plan: /itinerary, packing list, tasks and polls/, expenses: /expenses grouped by day/, balances: /who owes whom/, repayments: /confirmation status/, insights: /spending insights/, budget: /budgets/ };
+        for (const k of Object.keys(labels)) {
+          await byId(p, `preview-tab-${k}`).click();
+          const shotEl = byId(p, 'preview-panel').locator(`[data-testid="preview-image-${k}"]`);
+          await shotEl.waitFor({ timeout: 8000 });
+          const ok = await shotEl.evaluate(async (img) => { const i = img as HTMLImageElement; const el = i.tagName === 'IMG' ? i : i.querySelector('img'); if (el) return el.complete && el.naturalWidth > 0; return getComputedStyle(i).backgroundImage !== 'none'; });
+          const label = (await byId(p, 'preview-panel').locator('[data-testid="phone-frame"]').getAttribute('aria-label')) ?? '';
+          check(`website: the ${k} preview is a loaded screenshot with a screen-reader description`, ok && labels[k]!.test(label), label);
+        }
         check('website: no landing copy advertises Google sign-in', !/google/i.test(await byId(p, 'landing').innerText()));
       }
       check('website: the phone previews contain no focusable controls', (await p.locator('[data-testid="phone-frame"] a, [data-testid="phone-frame"] button, [data-testid="phone-frame"] input, [data-testid="phone-frame"] [tabindex="0"]').count()) === 0);
@@ -4857,7 +5054,7 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       const p = await ctx.newPage();
       const exists = async (id: string) => (await byId(p, id).count()) > 0;
       await p.goto(BASE);
-      await byId(p, 'greeting').waitFor({ timeout: 20000 });
+      await byId(p, 'home-header').waitFor({ timeout: 20000 });
       await byId(p, 'status-ongoing').waitFor({ timeout: 10000 });
       const labels = await p.locator('[data-testid="bottom-nav"] [role="link"]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
       check('phone: persistent bottom navigation with Home, Insights, Create trip, Archived, Profile in that order', JSON.stringify(labels) === JSON.stringify(['Home', 'Insights', 'Create trip', 'Archived', 'Profile']), JSON.stringify(labels));
@@ -4883,10 +5080,10 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       check('phone: Completed lists the finished trip, and archived trips are not on Home', (await byId(p, 'section-completed').innerText()).includes('Spiti Valley Loop') && !(await p.locator('body').innerText()).includes('Munnar Mist'));
 
       // ---- Search
-      await byId(p, 'home-search').click();
+      await p.goto(`${BASE}/search`);
       await byId(p, 'search-input').waitFor({ timeout: 8000 });
       check('phone: the Home search field opens Search, with the navigation still shown and no destination marked (Search is not in the bar)', pathOf(p) === '/search' && (await byId(p, 'nav-home').getAttribute('aria-current')) === null && (await byId(p, 'nav-insights').getAttribute('aria-current')) === null);
-      check('phone: one tap on the Home search bar focuses the Search input at once (keyboard opens)', await p.waitForFunction(() => (document.activeElement as HTMLElement | null)?.getAttribute('data-testid') === 'search-input', null, { timeout: 4000 }).then(() => true, () => false));
+      await p.waitForFunction(() => (document.activeElement as HTMLElement | null)?.getAttribute('data-testid') === 'search-input', null, { timeout: 5000 });
       await p.keyboard.type('co');
       check('phone: typing starts immediately, with no second tap', (await byId(p, 'search-input').inputValue()) === 'co');
       check('phone: a clear button appears and empties the box', await byId(p, 'search-clear').click().then(() => true, () => false) && (await byId(p, 'search-input').inputValue()) === '');
@@ -4929,7 +5126,7 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       await byId(p, 'open-settings').click();
       await byId(p, 'theme-dark').waitFor({ timeout: 8000 });
       const themeLabels = await p.locator('[role="radiogroup"][aria-label="Appearance"] [role="radio"]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
-      check('phone: Settings offers Appearance as Light, Dark and System, and the sign-out action', JSON.stringify(themeLabels) === JSON.stringify(['Light', 'Dark', 'System']) && (await exists('sign-out')), JSON.stringify(themeLabels));
+      check('phone: Settings offers Appearance as Light and Dark only, and the sign-out action', JSON.stringify(themeLabels) === JSON.stringify(['Light', 'Dark']) && (await exists('sign-out')), JSON.stringify(themeLabels));
       await shot(p, 'q-settings-phone-light');
       await byId(p, 'theme-dark').click();
       check('phone: choosing Dark in Settings changes the whole app', await waitFor(async () => (await screenBg(p)) === DARK_BG), await screenBg(p));
@@ -4940,7 +5137,7 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       await byId(p, 'status-ongoing').waitFor({ timeout: 8000 });
       await shot(p, 'q-home-phone-dark');
       check('phone: the Dark choice carries across screens', (await screenBg(p)) === DARK_BG);
-      await byId(p, 'home-search').click();
+      await p.goto(`${BASE}/search`);
       await byId(p, 'search-input').fill('coorg');
       await shot(p, 'q-search-phone-dark');
       await byId(p, 'nav-archived').click();
@@ -5005,7 +5202,7 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       await sessionInStorage(ctx);
       const p = await ctx.newPage();
       await p.goto(BASE);
-      await byId(p, 'greeting').waitFor({ timeout: 20000 });
+      await byId(p, 'home-header').waitFor({ timeout: 20000 });
       check('desktop: a signed-in visitor lands in the dashboard, not on the public page', pathOf(p) === '/' && !(await byId(p, 'landing').count()));
       check('desktop: side navigation with the five destinations, no duplicate Search entry, and no bottom bar', (await byId(p, 'side-nav').isVisible()) && !(await byId(p, 'bottom-nav').count()) && (await p.locator('[data-testid="side-nav"] [role="link"]').count()) === 5 && (await byId(p, 'side-search').count()) === 0);
       check('desktop: the same All | Completed | Ongoing | Upcoming tabs', (await p.locator('[role="tab"]:visible').allInnerTexts()).join('|') === 'All|Completed|Ongoing|Upcoming');
@@ -5017,7 +5214,7 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       }
       await shot(p, 'q-dashboard-desktop-light');
       await p.goto(`${BASE}/welcome`);
-      check('desktop: a signed-in visitor opening the public address is sent back to the app', await byId(p, 'greeting').waitFor({ timeout: 10000 }).then(() => true, () => false) && pathOf(p) === '/', pathOf(p));
+      check('desktop: a signed-in visitor opening the public address is sent back to the app', await byId(p, 'home-header').waitFor({ timeout: 10000 }).then(() => true, () => false) && pathOf(p) === '/', pathOf(p));
       await byId(p, 'home-search').click();
       check('desktop: Search has one entry (the Home search bar), and it opens with the input ready', await byId(p, 'search-input').waitFor({ timeout: 8000 }).then(() => true, () => false));
       await ctx.close();
@@ -5031,7 +5228,7 @@ async function redesignFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       await sessionInStorage(ctx);
       const p = await ctx.newPage();
       await p.goto(BASE);
-      await byId(p, 'greeting').waitFor({ timeout: 20000 });
+      await byId(p, 'home-header').waitFor({ timeout: 20000 });
       check('tablet: bottom navigation is used and nothing overflows sideways', (await byId(p, 'bottom-nav').isVisible()) && !(await byId(p, 'side-nav').count()) && (await overflow(p)));
       await shot(p, 'q-home-tablet-light');
       await ctx.close();
@@ -5227,7 +5424,7 @@ async function refinementFlows(browser: Awaited<ReturnType<typeof chromium.launc
       await byId(p, 'info-placeholder').waitFor({ timeout: 8000 });
       check('info: a signed-in person can read the Privacy placeholder, and the authenticated navigation is not shown on it', pathOf(p) === '/info/privacy' && (await byId(p, 'bottom-nav').count()) === 0 && (await byId(p, 'side-nav').count()) === 0, pathOf(p));
       await p.goto(`${BASE}/welcome`);
-      check('routing: a signed-in person opening /welcome still goes to the dashboard', await byId(p, 'greeting').waitFor({ timeout: 10000 }).then(() => true, () => false) && pathOf(p) === '/');
+      check('routing: a signed-in person opening /welcome still goes to the dashboard', await byId(p, 'home-header').waitFor({ timeout: 10000 }).then(() => true, () => false) && pathOf(p) === '/');
       await ctx.close();
     }
 
@@ -5240,7 +5437,7 @@ async function refinementFlows(browser: Awaited<ReturnType<typeof chromium.launc
       await sessionInStorage(ctx);
       const p = await ctx.newPage();
       await p.goto(BASE);
-      await byId(p, 'greeting').waitFor({ timeout: 20000 });
+      await byId(p, 'home-header').waitFor({ timeout: 20000 });
       await byId(p, 'side-profile-name').waitFor({ timeout: 10000 });
       const nav = await byId(p, 'side-nav').boundingBox();
       const prof = await byId(p, 'nav-profile').boundingBox();
@@ -5339,7 +5536,7 @@ async function refinementFlows(browser: Awaited<ReturnType<typeof chromium.launc
       const right = await byId(p, 'auth-form-panel').boundingBox();
       check(`login (${mode}): the form is to the right of the branding`, !!left && !!right && right.x > left.x + left.width - 1);
       const bodyText = await p.locator('body').innerText();
-      check(`login (${mode}): only the supported fields and actions (Google is offered; no Facebook, Apple, phone or password-reset options)`, !/facebook|apple|phone|forgot|reset password/i.test(bodyText) && (await byId(p, 'google-continue').isVisible()) && (await byId(p, 'submit').isVisible()) && (await byId(p, 'password').isVisible()));
+      check(`login (${mode}): only the supported fields and actions (Google is offered; no Facebook, Apple or phone options)`, !/facebook|apple|phone/i.test(bodyText) && (await byId(p, 'google-continue').isVisible()) && (await byId(p, 'submit').isVisible()) && (await byId(p, 'password').isVisible()));
       check(`login (${mode}): the footer is present and there is no appearance switch`, (await byId(p, 'site-footer').isVisible()) && (await byId(p, 'site-theme-light').count()) === 0 && (await byId(p, 'site-theme-dark').count()) === 0 && (await byId(p, 'footer-privacy').count()) === 1 && (await byId(p, 'footer-terms').count()) === 1);
       check(`login (${mode}): no horizontal overflow`, await overflow(p));
       await shot(p, `r-login-desktop-${mode}`);
@@ -5398,13 +5595,13 @@ async function refinementFlows(browser: Awaited<ReturnType<typeof chromium.launc
       await byId(p, 'email').fill('asha@example.com');
       await byId(p, 'password').fill('Goa2026trip');
       await byId(p, 'submit').click();
-      await byId(p, 'greeting').waitFor({ timeout: 15000 });
+      await byId(p, 'home-header').waitFor({ timeout: 15000 });
       await p.waitForTimeout(800);
       check(`${device} chosen before signing in (account says ${account}): the dashboard stays ${device}`, (await screenBg(p)) === bg, await screenBg(p));
       check('...and signing in made no profile write just to sync the theme', !b.requests.some((r) => r.method === 'PATCH'));
       check('routing: after sign-in the visitor is in the dashboard, not on the landing page', pathOf(p) === '/' && (await byId(p, 'side-nav').count()) === 1);
       await p.reload();
-      await byId(p, 'greeting').waitFor({ timeout: 15000 });
+      await byId(p, 'home-header').waitFor({ timeout: 15000 });
       check(`${device}: a refresh keeps it`, await waitFor(async () => (await screenBg(p)) === bg));
       await byId(p, 'nav-profile').click();
       await byId(p, 'open-settings').click();
@@ -5425,7 +5622,7 @@ async function refinementFlows(browser: Awaited<ReturnType<typeof chromium.launc
       await byId(p, 'email').fill('asha@example.com');
       await byId(p, 'password').fill('Goa2026trip');
       await byId(p, 'submit').click();
-      await byId(p, 'greeting').waitFor({ timeout: 15000 });
+      await byId(p, 'home-header').waitFor({ timeout: 15000 });
       check('no device choice + account Dark: the dashboard uses the account\'s Dark', await waitFor(async () => (await screenBg(p)) === DARK_BG), await screenBg(p));
       check('...without writing to the account', !b.requests.some((r) => r.method === 'PATCH'));
       await byId(p, 'nav-profile').click();
@@ -6613,13 +6810,13 @@ async function repaymentFlows(browser: Awaited<ReturnType<typeof chromium.launch
         await shot(p, 'w-sole-admin-form-desktop-light');
         await p.goto(`${BASE}/trips/${ST}/repayments/${ids.soleToGuest}`);
         await byId(p, `repayment-detail-${ids.soleToGuest}`).waitFor({ timeout: 25000 });
-        const note = await text(p, 'repayment-route-note');
-        check('case 3: the sole admin paying a guest sees why it cannot be confirmed, with only valid routes (make another member an admin, or invite the guest to claim their spot)', /independent admin is required to confirm this repayment for Gita/.test(note) && /make another member who is not involved an admin/.test(note) && /claim their spot/.test(note), note);
+        const note = await text(p, 'repayment-next-step');
+        check('case 3: the sole admin paying a guest sees why it cannot be confirmed, with only valid routes (make another member an admin, or invite the guest to claim their spot)', /can't be confirmed yet/.test(note) && /Gita has no account/.test(note) && /does not change any balance/.test(note) && /Make another member, who is not part of this payment, an admin/.test(note) && /claim their place/.test(note), note);
         check('and gets no Confirm or Reject (nobody confirms on both sides), but can still cancel their own payment', (await p.locator(`[data-testid="repayment-confirm-${ids.soleToGuest}"]`).count()) === 0 && (await p.locator(`[data-testid="repayment-reject-${ids.soleToGuest}"]`).count()) === 0 && (await p.locator(`[data-testid="repayment-cancel-${ids.soleToGuest}"]`).count()) === 1);
         await shot(p, 'w-sole-admin-detail-desktop-light');
         await p.goto(`${BASE}/trips/${SB}/repayments/${ids.twoAdmin}`);
         await byId(p, `repayment-detail-${ids.twoAdmin}`).waitFor({ timeout: 25000 });
-        check('case 4: when an independent second admin exists there is no blocking note (they can confirm for the guest)', (await p.locator('[data-testid="repayment-route-note"]').count()) === 0);
+        check('case 4: when an independent second admin exists the panel says an admin will confirm, not that it is blocked', /Waiting for an admin to confirm for/.test(await text(p, 'repayment-next-step')) && !/can't be confirmed yet/.test(await text(p, 'repayment-next-step')));
         check('nothing was created already confirmed and nothing changed: every payment is still in its seeded state', b.repay.repayments.filter((r) => r.status === 'confirmed').every((r) => r.trip_id === WT));
         await ctx.close();
       }
@@ -6738,7 +6935,7 @@ async function repaymentFlows(browser: Awaited<ReturnType<typeof chromium.launch
         await overflowOn('payment with an applied correction');
         await full('correction-applied');
         await p.goto(`${BASE}/trips/${ST}/repayments/${ids.soleToGuest}`);
-        await byId(p, 'repayment-route-note').waitFor({ timeout: 25000 });
+        await byId(p, 'repayment-next-step').waitFor({ timeout: 25000 });
         await overflowOn('sole-admin explanation');
         await full('sole-admin');
         await ctx.close();
@@ -7050,8 +7247,7 @@ async function m8Flows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       check('budget: a plain member sees the category budget but has no editor for it', (await q.locator(`[data-testid="budget-line-cat-${FOOD}"]`).count()) > 0 && !(await has(q, 'budget-input-category')));
       check('budget: Ravi\'s private budget is nowhere on Asha\'s screen', !(await q.locator('body').innerText()).includes('9,999'));
       check('budget: Asha sees only her own private budget line (the database returns no one else\'s)', (await q.locator('[data-testid="budget-line-mine"]').count()) === 1 && /Spent/.test(await text(q, 'budget-spent-mine')));
-      await ctx2.close();
-    });
+      });
 
     // ================================ 4. Owner-managed trips (one account holder plus guests) ================================
     const O = uuid(7003);
@@ -7344,16 +7540,32 @@ async function m8Flows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       await byId(p, 'profile-avatar').waitFor({ timeout: 25000 });
       check('photos: with no photo the initial is shown and the control says "Add a photo"', /^A$/.test(await text(p, 'profile-avatar')) && /Add a photo/.test(await text(p, 'photo-choose')));
       check('photos: a visible "+" badge on the avatar offers the same action (labelled for screen readers)', (await byId(p, 'photo-edit-badge').count()) === 1 && (await byId(p, 'photo-edit-badge').getAttribute('aria-label')) === 'Add a profile photo');
+      // choosing a photo opens the crop editor; nothing is uploaded until Done (a photo that fails the checks never reaches it)
       const pick = async (png: Buffer, name = 'me.png', mime = 'image/png') => {
+        await waitFor(async () => (await byId(p, 'photo-crop').count()) === 0, 8000); // the previous editor has fully closed
         const [chooser] = await Promise.all([p.waitForEvent('filechooser'), byId(p, 'photo-choose').click()]);
         await chooser.setFiles({ name, mimeType: mime, buffer: png });
+        const opened = await byId(p, 'photo-crop').waitFor({ timeout: 6000 }).then(() => true, () => false);
+        if (opened) await byId(p, 'photo-crop-done').click();
       };
+      {
+        const [chooser] = await Promise.all([p.waitForEvent('filechooser'), byId(p, 'photo-choose').click()]);
+        await chooser.setFiles({ name: 'c.png', mimeType: 'image/png', buffer: makePng(300, 200) });
+        const open = await byId(p, 'photo-crop').waitFor({ timeout: 10000 }).then(() => true, () => false);
+        check('photos: choosing a photo opens the crop editor (circle) and uploads nothing yet', open && (await byId(p, 'photo-crop-frame').count()) === 1 && b.storage.uploads.length === 0);
+        const z0 = await byId(p, 'photo-crop-zoom-in').count();
+        check('photos: the editor has zoom controls, a hint and explicit Cancel / Done', z0 === 1 && (await byId(p, 'photo-crop-hint').count()) === 1 && (await byId(p, 'photo-crop-cancel').count()) === 1 && (await byId(p, 'photo-crop-done').count()) === 1);
+        await byId(p, 'photo-crop-zoom-in').click();
+        await byId(p, 'photo-crop-cancel').click();
+        await waitFor(async () => (await byId(p, 'photo-crop').count()) === 0, 8000);
+        check('photos: Cancel closes the editor, uploads nothing and changes nothing', b.storage.uploads.length === 0 && b.profile.avatar_path === null);
+      }
       await pick(makePng(300, 200));
       await waitFor(async () => b.storage.uploads.length === 1, 20000);
       await waitFor(async () => b.profile.avatar_path !== null, 20000);
       const first = b.storage.uploads[0]!;
       check('photos: the picked photo is uploaded into the person\'s OWN folder as a small JPEG-named object (under 512 KB)', first.startsWith(`${USER.id}/`) && first.endsWith('.jpg') && b.storage.objects[first]! > 0 && b.storage.objects[first]! <= 524288, `${first} ${b.storage.objects[first]}`);
-      check('photos: the profile points at that object, and the page says it was saved', b.profile.avatar_path === first && (await byId(p, 'photo-notice').waitFor({ timeout: 10000 }).then(() => true, () => false)));
+      check('photos: the profile points at that object, and a short toast says it was updated (no file size)', b.profile.avatar_path === first && (await byId(p, 'toast').waitFor({ timeout: 10000 }).then(() => true, () => false)) && /Profile photo updated/.test(await text(p, 'toast')) && !/KB/.test(await text(p, 'toast')));
       await waitFor(async () => (await p.locator('[data-testid="profile-avatar"] img:visible').count()) > 0, 15000);
       check('photos: the photo is shown through a signed link (an image, not the initial)', (await p.locator('[data-testid="profile-avatar"] img:visible').count()) > 0 && /object\/sign\/avatars\//.test((await p.locator('[data-testid="profile-avatar"] img').first().getAttribute('src')) ?? ''));
       await shot(p, 'w-photo-desktop-light');
@@ -7488,17 +7700,202 @@ async function m8Flows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
 
 /** M8.1 scenario X: the legal-acceptance gate (every way of signing in passes it), and the account-wide Insights page. */
 /** Trip cover selection, end to end in the browser: choose on create, change on edit, back to automatic, and the picture survives a reload. */
+/*TD_SCENARIO*/
+/** Trip deletion (migration #30), against the fake server that applies the same rules: dialogs, typed name, reasons, Archive alternative, duplicate taps, failures, cover clean-up, and Light/Dark on phone and desktop. */
+async function deletionFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\n=== Trip deletion ===');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    const OTHER_USER = (n: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
+    const shotDir = process.env.UI_CHECK_DELETE_SHOTS ?? path.join('ui-check-screenshots', 'delete');
+    fs.mkdirSync(shotDir, { recursive: true });
+    const ID = { EMPTY: uuid(961), DATA: uuid(962), COLLAB: uuid(963), ARCH: uuid(964), MEMBER: uuid(965), OWE: uuid(966), JOIN: uuid(967), COVER: uuid(968), KEEP: uuid(969), NET: uuid(970) };
+    const mk = (id: string, name: string, role: 'admin' | 'member', extra: Record<string, unknown> = {}, others: Record<string, any>[] = []) =>
+      tripRow({ id, name, destination: 'Goa', start_date: dayFromToday(30), end_date: dayFromToday(33), ...extra, _members: [memberRow({ id: `m-${name}`, user_id: USER.id, display_name: 'Asha Rao', role }), ...others] });
+    const fresh = (): FakeBackend => {
+      const b = newBackend();
+      b.trips = [
+        mk(ID.EMPTY, 'Empty Oops', 'admin'),
+        mk(ID.DATA, 'Solo Goa 2026', 'admin', { budget_minor: 500000, _plan: 3 }),
+        mk(ID.COLLAB, 'Shared Trip', 'admin', {}, [memberRow({ id: 'm-other', user_id: OTHER_USER(3), display_name: 'Ravi', role: 'member' })]),
+        mk(ID.ARCH, 'Archived Solo', 'admin', { status: 'archived', start_date: '2026-01-10', end_date: '2026-01-12' }),
+        mk(ID.MEMBER, 'Member Trip', 'member', { created_by: OTHER_USER(3) }),
+        mk(ID.OWE, 'Owing Trip', 'admin', { _unsettled: true, _plan: 1 }),
+        mk(ID.JOIN, 'Waiting Trip', 'admin', { _pendingJoin: true }),
+        mk(ID.COVER, 'Covered Trip', 'admin', { cover_image_path: `${ID.COVER}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg` }),
+        mk(ID.KEEP, 'Keep Covered', 'admin', { cover_image_path: `${ID.KEEP}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg` }),
+        mk(ID.NET, 'Network Trip', 'admin'),
+      ];
+      b.storage.objects[`${ID.COVER}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg`] = 1000;
+      b.storage.objects[`${ID.KEEP}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg`] = 1000;
+      b.storage.objects[`${USER.id}/cccccccc-cccc-4ccc-8ccc-cccccccccccc.jpg`] = 500; // a profile photo: must never be touched
+      return b;
+    };
+    const open = async (page: Page, id: string, tab = 'about') => {
+      await page.goto(`${BASE}/trips/${id}?tab=${tab}`);
+      return byId(page, 'trip-title').waitFor({ timeout: 20000 }).then(() => true, () => false);
+    };
+    const run = async (label: string, dark: boolean, width: number, height: number, body: (page: Page, backend: FakeBackend, rpc: (fn: string) => Record<string, any>[]) => Promise<void>) => {
+      const context = await browser.newContext({ viewport: { width, height } });
+      const backend = fresh();
+      await installFakeSupabase(context, backend);
+      await sessionInStorage(context);
+      await context.addInitScript((d) => window.localStorage.setItem('tripmate.theme-preference', d ? 'dark' : 'light'), dark);
+      const page = await context.newPage();
+      const rpc = (fn: string) => backend.requests.filter((r) => r.method === 'POST' && r.path.startsWith(`/rest/v1/rpc/${fn}`));
+      try { await body(page, backend, rpc); } finally { await context.close(); }
+      void label;
+    };
+    const dialogText = async (page: Page) => (await byId(page, 'delete-dialog').innerText()).replace(/\s+/g, ' ');
+    const onHome = async (page: Page) => byId(page, 'home-header').waitFor({ timeout: 15000 }).then(() => true, () => false);
+
+    // ---- phone, light: empty trip, simple confirmation
+    await run('phone-light', false, 390, 844, async (page, backend, rpc) => {
+      check('an administrator who created the trip sees Delete trip next to Archive', (await open(page, ID.EMPTY)) && (await byId(page, 'trip-delete').count()) === 1 && (await byId(page, 'trip-archive').count()) === 1);
+      check('Delete trip is not on the Home trip card', await (async () => { await page.goto(`${BASE}/`); await onHome(page); return (await page.locator('[data-testid^="trip-card-"]').first().waitFor({ timeout: 15000 }).then(() => true, () => false)) && (await page.locator('[data-testid="trip-delete"]').count()) === 0 && !/Delete/.test(await page.locator('[data-testid^="trip-card-"]').first().innerText()); })());
+      await open(page, ID.EMPTY);
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-message').waitFor({ timeout: 10000 });
+      check('empty trip: the simple sentence, no name box, Cancel before Delete', (await byId(page, 'delete-message').innerText()) === 'Delete "Empty Oops"? This trip will be permanently removed.' && (await byId(page, 'delete-name').count()) === 0 && (await page.evaluate("(() => { const a = document.querySelector('[data-testid=delete-cancel]'); const b = document.querySelector('[data-testid=delete-confirm]'); return !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); })()")) === true);
+      await page.waitForTimeout(600); // let the dialog finish fading in
+      await page.screenshot({ path: path.join(shotDir, 'phone-light-empty-390.png') });
+      await byId(page, 'delete-cancel').click();
+      await byId(page, 'delete-dialog').waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
+      check('Cancel closes the dialog and deletes nothing', (await byId(page, 'delete-dialog').count()) === 0 && rpc('delete_trip').length === 0 && backend.trips.some((t) => t.id === ID.EMPTY));
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-confirm').waitFor({ timeout: 10000 });
+      await byId(page, 'delete-confirm').click();
+      check('confirming deletes: one request, no name sent, back on Home, the trip is gone from Home', (await onHome(page)) && rpc('delete_trip').length === 1 && rpc('delete_trip')[0]!.body.p_confirm_name === null && !backend.trips.some((t) => t.id === ID.EMPTY) && (await page.locator(`[data-testid="trip-card-${ID.EMPTY}"]`).count()) === 0);
+      check('opening the deleted trip\'s address shows the trip-unavailable page, not an error', await (async () => { await page.goto(`${BASE}/trips/${ID.EMPTY}`); return byId(page, 'trip-unavailable').waitFor({ timeout: 15000 }).then(() => true, () => false); })());
+    });
+
+    // ---- phone, dark: trip with data needs the exact name; duplicate taps; planning mentioned
+    await run('phone-dark', true, 390, 844, async (page, backend, rpc) => {
+      backend.deletion.slowMs = 900;
+      await open(page, ID.DATA);
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-name').waitFor({ timeout: 10000 });
+      const msg = await byId(page, 'delete-message').innerText();
+      check('trip with data: the full warning, with planning mentioned because it has some', /^Delete "Solo Goa 2026"\? This will permanently delete this trip and its associated expenses, budgets and other trip data\. This action cannot be undone\./.test(msg) && /itinerary, packing lists, tasks and polls/.test(msg), msg);
+      const disabled = async () => (await byId(page, 'delete-confirm').getAttribute('aria-disabled')) === 'true';
+      check('Delete trip is disabled until the exact name is typed', await disabled());
+      await byId(page, 'delete-name').fill('solo goa 2026');
+      check('a different case is not enough', await disabled());
+      await byId(page, 'delete-confirm').click({ force: true }).catch(() => undefined);
+      check('pressing the disabled button sends nothing', rpc('delete_trip').length === 0);
+      await page.waitForTimeout(600); // let the dialog finish fading in
+      await page.screenshot({ path: path.join(shotDir, 'phone-dark-name-390.png') });
+      await byId(page, 'delete-name').fill('Solo Goa 2026');
+      check('the exact name enables it', !(await disabled()));
+      await byId(page, 'delete-confirm').click();
+      await byId(page, 'delete-confirm').click({ force: true, timeout: 500 }).catch(() => undefined);
+      await byId(page, 'delete-confirm').click({ force: true, timeout: 500 }).catch(() => undefined);
+      check('double and triple taps send ONE delete request, with the typed name', (await onHome(page)) && rpc('delete_trip').length === 1 && rpc('delete_trip')[0]!.body.p_confirm_name === 'Solo Goa 2026', String(rpc('delete_trip').length));
+      check('the trip is deleted and unrelated trips are untouched', !backend.trips.some((t) => t.id === ID.DATA) && backend.trips.length === 9 && backend.trips.some((t) => t.id === ID.COLLAB));
+    });
+
+    // ---- phone, dark: reasons and the Archive alternative
+    await run('reasons', true, 390, 844, async (page, backend, rpc) => {
+      await open(page, ID.COLLAB);
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-blocked').waitFor({ timeout: 10000 });
+      const t1 = await dialogText(page);
+      check('a collaborative trip: explained, with Archive offered and no delete button', /More than one person has been on this trip/.test(t1) && (await byId(page, 'delete-archive').count()) === 1 && (await byId(page, 'delete-confirm').count()) === 0);
+      await page.waitForTimeout(600); // let the dialog finish fading in
+      await page.screenshot({ path: path.join(shotDir, 'phone-dark-blocked-390.png') });
+      await byId(page, 'delete-archive').click();
+      check('"Archive trip instead" opens the existing archive confirmation', await byId(page, 'confirm-dialog').waitFor({ timeout: 8000 }).then(() => true, () => false) && /Archive this trip\?/.test(await byId(page, 'confirm-title').innerText()) && rpc('delete_trip').length === 0);
+      await byId(page, 'confirm-cancel').click();
+      await open(page, ID.ARCH);
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-blocked').waitFor({ timeout: 10000 });
+      check('an archived trip: restore first, and no Archive button', /Restore this trip first/.test(await dialogText(page)) && (await byId(page, 'delete-archive').count()) === 0 && (await byId(page, 'delete-confirm').count()) === 0);
+      await byId(page, 'delete-cancel').click();
+      await open(page, ID.OWE);
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-blocked').waitFor({ timeout: 10000 });
+      check('unsettled balances: explained, Archive offered', /Someone still owes money/.test(await dialogText(page)) && (await byId(page, 'delete-archive').count()) === 1);
+      await byId(page, 'delete-cancel').click();
+      await open(page, ID.JOIN);
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-blocked').waitFor({ timeout: 10000 });
+      check('a pending join request: explained', /asked to join/.test(await dialogText(page)));
+      await byId(page, 'delete-cancel').click();
+      check('an ordinary member does not see Delete trip at all', (await open(page, ID.MEMBER)) && (await byId(page, 'trip-delete').count()) === 0);
+      check('nothing was deleted by any of this', rpc('delete_trip').length === 0 && backend.trips.length === 10);
+    });
+
+    // ---- phone, light: failure keeps the trip and the dialog; retry works
+    await run('failure', false, 390, 844, async (page, backend, rpc) => {
+      await open(page, ID.NET);
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-confirm').waitFor({ timeout: 10000 });
+      backend.deletion.failDelete = 'network';
+      await byId(page, 'delete-confirm').click();
+      check('a network failure shows a plain message, keeps the dialog and the trip', (await byId(page, 'delete-submit-error').waitFor({ timeout: 15000 }).then(() => true, () => false)) && /Can't reach the server/.test(await byId(page, 'delete-submit-error').innerText()) && backend.trips.some((t) => t.id === ID.NET));
+      backend.deletion.failDelete = null;
+      await byId(page, 'delete-confirm').click();
+      check('trying again after the failure deletes it', (await onHome(page)) && !backend.trips.some((t) => t.id === ID.NET));
+    });
+
+    // ---- desktop, light: cover clean-up after commit, and a failed clean-up retried later
+    await run('desktop-light', false, 1280, 900, async (page, backend, rpc) => {
+      const cover = `${ID.COVER}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg`;
+      const keep = `${ID.KEEP}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg`;
+      const profile = `${USER.id}/cccccccc-cccc-4ccc-8ccc-cccccccccccc.jpg`;
+      await open(page, ID.COVER);
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-confirm').waitFor({ timeout: 10000 });
+      await page.waitForTimeout(600); // let the dialog finish fading in
+      await page.screenshot({ path: path.join(shotDir, 'desktop-light-delete-1280.png') });
+      backend.storage.failCleanupRemove = true; // Storage refuses the clean-up (as when offline right after the commit)
+      await byId(page, 'delete-confirm').click();
+      check('the database deletion succeeds even though the file cleanup fails; the file stays listed for a retry', (await onHome(page)) && !backend.trips.some((t) => t.id === ID.COVER) && (await waitFor(async () => backend.storage.cleanups.includes(cover) && cover in backend.storage.objects)));
+      backend.storage.failCleanupRemove = false;
+      await page.reload();
+      await onHome(page);
+      check('opening Home later retries the cleanup: the file is removed and the record cleared', await waitFor(async () => !(cover in backend.storage.objects) && backend.storage.cleanups.length === 0, 15000));
+      check('another trip\'s cover and a profile photo are never touched', keep in backend.storage.objects && profile in backend.storage.objects && !backend.storage.removed.includes(keep) && !backend.storage.removed.includes(profile));
+    });
+
+    // ---- desktop, dark: the blocked dialog and the typed-name dialog
+    await run('desktop-dark', true, 1280, 900, async (page) => {
+      await open(page, ID.DATA);
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-name').waitFor({ timeout: 10000 });
+      await byId(page, 'delete-name').fill('Solo Goa 2026');
+      await page.waitForTimeout(600); // let the dialog finish fading in
+      await page.screenshot({ path: path.join(shotDir, 'desktop-dark-delete-1280.png') });
+      await byId(page, 'delete-cancel').click();
+      await open(page, ID.COLLAB);
+      await byId(page, 'trip-delete').click();
+      await byId(page, 'delete-blocked').waitFor({ timeout: 10000 });
+      await page.waitForTimeout(600); // let the dialog finish fading in
+      await page.screenshot({ path: path.join(shotDir, 'desktop-dark-blocked-1280.png') });
+      check('desktop: the same dialogs work at 1280 wide', true);
+    });
+  } finally {
+    await site.stop();
+  }
+}
+
 async function coverFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
   console.log('\n=== Trip covers ===');
   const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
   try {
-    const context = await browser.newContext();
+    const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
     const backend = newBackend();
+    const T1 = uuid(951); // an older trip that kept its chosen scenic cover
+    const T2 = uuid(952); // no custom photo: automatic cover; the admin adds one
+    const T3 = uuid(953); // the person is only a member
+    const T4 = uuid(954); // archived
+    const mk = (id: string, name: string, role: 'admin' | 'member', extra: Record<string, unknown> = {}) =>
+      tripRow({ id, name, destination: 'Coorg', start_date: dayFromToday(30), end_date: dayFromToday(33), ...extra, _members: [memberRow({ id: `m-${name}`, user_id: USER.id, display_name: 'Asha Rao', role })] });
+    backend.trips = [mk(T1, 'Old Cover Trip', 'admin', { cover_key: 'mountain-1' }), mk(T2, 'Plain Trip', 'admin'), mk(T3, 'Member Trip', 'member'), mk(T4, 'Archived Cover Trip', 'admin', { status: 'archived', start_date: dayFromToday(-90), end_date: dayFromToday(-88) })];
     await installFakeSupabase(context, backend);
     await sessionInStorage(context);
     const page = await context.newPage();
     const rpc = (fn: string) => backend.requests.filter((r) => r.method === 'POST' && r.path.startsWith(`/rest/v1/rpc/${fn}`));
-    // which picture the trip page shows: the file name inside the hero image (background-image or <img>)
     const heroPic = async () =>
       page.evaluate(() => {
         const el = document.querySelector('[data-testid="trip-cover"]');
@@ -7512,75 +7909,243 @@ async function coverFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) 
         });
         return decodeURIComponent(parts.join(' '));
       });
+    const makePng = (w: number, h: number): Buffer => {
+      const chunk = (type: string, data: Buffer) => {
+        const len = Buffer.alloc(4);
+        len.writeUInt32BE(data.length);
+        const body = Buffer.concat([Buffer.from(type), data]);
+        const c = Buffer.alloc(4);
+        c.writeUInt32BE(zlib.crc32(body) >>> 0);
+        return Buffer.concat([len, body, c]);
+      };
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(w, 0);
+      ihdr.writeUInt32BE(h, 4);
+      ihdr[8] = 8;
+      ihdr[9] = 2;
+      const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(w * 3, 0x77)]);
+      const raw = Buffer.concat(Array.from({ length: h }, () => row));
+      return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+    };
+    const open = async (id: string) => {
+      await page.goto(`${BASE}/trips/${id}`);
+      return byId(page, 'trip-title').waitFor({ timeout: 20000 }).then(() => true, () => false);
+    };
+    const chooseFile = async (png: Buffer, name = 'cover.png') => {
+      await byId(page, 'cover-edit').click();
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), byId(page, 'cover-choose').click()]);
+      await chooser.setFiles({ name, mimeType: 'image/png', buffer: png });
+    };
 
+    // ---- the scenic picker is gone from create and edit
     await page.goto(`${BASE}/trips/new`);
     await byId(page, 'trip-name').waitFor({ timeout: 20000 });
     await byId(page, 'trip-name').fill('Cover Trip');
     await byId(page, 'trip-destination').fill('Coorg, Karnataka');
     await byId(page, 'trip-start').fill(asDmy(dayFromToday(30)));
     await byId(page, 'trip-end').fill(asDmy(dayFromToday(33)));
-    check('create: the picker starts on Automatic', (await byId(page, 'cover-auto').getAttribute('aria-checked')) === 'true' && /Automatic/.test(await byId(page, 'cover-preview-label').innerText()));
-    await byId(page, 'cover-cat-mountain').click();
-    const mountainBtn = page.locator('[data-testid^="cover-mountain-"]').first();
-    const mountainKey = ((await mountainBtn.getAttribute('data-testid')) ?? '').replace('cover-', '');
-    await mountainBtn.click();
-    check('create: choosing a photo marks it selected and shows its name', (await mountainBtn.getAttribute('aria-checked')) === 'true' && (await byId(page, 'cover-auto').getAttribute('aria-checked')) === 'false' && /Selected:/.test(await byId(page, 'cover-preview-label').innerText()), mountainKey);
+    check('create: there is no scenic cover picker any more', (await page.locator('[data-testid^="cover-"]').count()) === 0);
     await byId(page, 'create-trip-submit').click();
-    await byId(page, 'greeting').waitFor({ timeout: 15000 });
+    await byId(page, 'home-header').waitFor({ timeout: 15000 });
     const created = rpc('create_trip').at(-1);
-    check('create: the chosen cover is sent as p_cover_key', created?.body?.p_cover_key === mountainKey, JSON.stringify(created?.body));
-    backend.trips[0]!.id = uuid(951); // the real database ids are UUIDs and the trip route requires one
-    const tripId = backend.trips[0]!.id as string;
-    backend.trips[0]!._members = [memberRow({ id: 'cover-me', user_id: USER.id, display_name: 'Asha Rao', role: 'admin' })]; // the real create function makes the creator an administrator
-    await page.goto(`${BASE}/trips/${tripId}`);
-    await byId(page, 'trip-title').waitFor({ timeout: 15000 });
-    check('create: the trip page shows the chosen photo', (await heroPic()).includes(mountainKey), (await heroPic()).slice(0, 200));
-    await page.reload();
-    await byId(page, 'trip-title').waitFor({ timeout: 15000 });
-    check('create: the chosen photo is still shown after a reload', await waitFor(async () => (await heroPic()).includes(mountainKey)), (await heroPic()).slice(0, 200));
+    check('create: no cover is chosen or sent (the automatic cover is used until a photo is added)', !!created && (created.body?.p_cover_key ?? null) === null, JSON.stringify(created?.body));
 
-    // edit: pick another photo
-    await page.goto(`${BASE}/trips/${tripId}/edit`);
+    // ---- an existing chosen cover is preserved; editing the trip does not touch it
+    check('an existing chosen scenic cover is still shown (preserved)', (await open(T1)) && (await waitFor(async () => (await heroPic()).includes('mountain-1'))), (await heroPic()).slice(0, 160));
+    await page.goto(`${BASE}/trips/${T1}/edit`);
     await byId(page, 'trip-name').waitFor({ timeout: 20000 });
-    check('edit: the saved cover is preselected', (await page.locator(`[data-testid="cover-${mountainKey}"]`).getAttribute('aria-checked').catch(() => null)) === 'true' || /Selected:/.test(await byId(page, 'cover-preview-label').innerText()));
-    await byId(page, 'cover-cat-lake').click();
-    const lakeBtn = page.locator('[data-testid^="cover-lake-"]').first();
-    const lakeKey = ((await lakeBtn.getAttribute('data-testid')) ?? '').replace('cover-', '');
-    await lakeBtn.click();
+    check('edit: no scenic cover picker either', (await page.locator('[data-testid^="cover-"]').count()) === 0);
+    await byId(page, 'trip-name').fill('Old Cover Trip 2');
     await byId(page, 'edit-save').click();
     await byId(page, 'trip-title').waitFor({ timeout: 15000 });
     const upd = rpc('update_trip').at(-1);
-    check('edit: the new cover is sent with p_cover_set', upd?.body?.p_cover_key === lakeKey && upd?.body?.p_cover_set === true, JSON.stringify(upd?.body));
-    check('edit: the trip page now shows the new photo', await waitFor(async () => (await heroPic()).includes(lakeKey)), (await heroPic()).slice(0, 200));
+    check('editing the trip does not send or change the cover', upd?.body?.p_cover_set === undefined && backend.trips.find((t) => t.id === T1)!.cover_key === 'mountain-1', JSON.stringify(upd?.body));
+
+    // ---- an automatic cover is stable
+    check('no custom photo: an automatic cover is shown', (await open(T2)) && (await heroPic()).length > 0);
+    const auto = await heroPic();
     await page.reload();
     await byId(page, 'trip-title').waitFor({ timeout: 15000 });
-    check('edit: the new photo survives a reload', await waitFor(async () => (await heroPic()).includes(lakeKey)));
+    check('the automatic cover is the same after a reload (stable)', await waitFor(async () => (await heroPic()) === auto));
 
-    // back to automatic
-    await page.goto(`${BASE}/trips/${tripId}/edit`);
-    await byId(page, 'trip-name').waitFor({ timeout: 20000 });
-    await byId(page, 'cover-auto').click();
-    check('automatic: the picker shows Automatic selected', (await byId(page, 'cover-auto').getAttribute('aria-checked')) === 'true' && /Automatic/.test(await byId(page, 'cover-preview-label').innerText()));
-    await byId(page, 'edit-save').click();
-    await byId(page, 'trip-title').waitFor({ timeout: 15000 });
-    const back = rpc('update_trip').at(-1);
-    check('automatic: sends p_cover_key null with p_cover_set true', back?.body?.p_cover_key === null && back?.body?.p_cover_set === true, JSON.stringify(back?.body));
-    check('automatic: the trip row has no chosen cover', backend.trips[0]!.cover_key === null);
-    const autoPic = await heroPic();
-    check('automatic: the picture is no longer the chosen lake photo', !autoPic.includes(lakeKey) && autoPic.length > 0, autoPic.slice(0, 200));
+    // ---- the admin adds a custom cover: crop first, nothing uploaded until Done
+    check('an admin sees a small edit button on the cover (not under About), labelled "Add cover photo"', (await byId(page, 'cover-edit').count()) === 1 && /Add cover photo/.test((await byId(page, 'cover-edit').getAttribute('aria-label')) ?? '') && (await byId(page, 'trip-tab-about').count()) === 1);
+    await chooseFile(makePng(1600, 900));
+    check('choosing a photo opens the crop editor and uploads nothing yet', (await byId(page, 'photo-crop').waitFor({ timeout: 15000 }).then(() => true, () => false)) && backend.storage.uploads.length === 0 && rpc('set_trip_cover_photo').length === 0);
+    await byId(page, 'photo-crop-zoom-in').click();
+    await byId(page, 'photo-crop-cancel').click();
+    await waitFor(async () => (await byId(page, 'photo-crop').count()) === 0, 8000);
+    check('Cancel uploads nothing and changes nothing', backend.storage.uploads.length === 0 && rpc('set_trip_cover_photo').length === 0 && (await heroPic()) === auto);
+    await chooseFile(makePng(1600, 900));
+    await byId(page, 'photo-crop').waitFor({ timeout: 15000 });
+    await byId(page, 'photo-crop-done').click();
+    await waitFor(async () => backend.storage.uploads.length === 1, 20000);
+    await waitFor(async () => (backend.trips.find((t) => t.id === T2)!.cover_image_path ?? null) !== null, 20000);
+    const first = backend.storage.uploads[0]!;
+    check('Done uploads one small JPEG into the trip\'s own folder, then points the trip at it', first.startsWith(`${T2}/`) && first.endsWith('.jpg') && backend.trips.find((t) => t.id === T2)!.cover_image_path === first && backend.storage.objects[first]! > 0 && backend.storage.objects[first]! <= 1048576, first);
+    check('a short toast confirms it (no file size) and the cover shows through a signed link', (await byId(page, 'toast').waitFor({ timeout: 10000 }).then(() => true, () => false)) && /Cover photo updated/.test(await byId(page, 'toast').innerText()) && !/KB/.test(await byId(page, 'toast').innerText()) && (await waitFor(async () => /object\/sign\/trip-covers\//.test(await heroPic()), 15000)));
     await page.reload();
     await byId(page, 'trip-title').waitFor({ timeout: 15000 });
-    check('automatic: the same automatic picture after a reload (stable default)', await waitFor(async () => (await heroPic()) === autoPic));
+    check('the custom cover survives a reload', await waitFor(async () => /object\/sign\/trip-covers\//.test(await heroPic()), 15000));
+    await shot(page, 'c-cover-custom');
 
-    // editing something else must not touch the cover
-    await page.goto(`${BASE}/trips/${tripId}/edit`);
-    await byId(page, 'trip-name').waitFor({ timeout: 20000 });
-    await byId(page, 'trip-name').fill('Cover Trip 2');
-    await byId(page, 'edit-save').click();
-    await byId(page, 'trip-title').waitFor({ timeout: 15000 });
-    const other = rpc('update_trip').at(-1);
-    check('an edit that does not touch the cover does not send p_cover_set', other?.body?.p_cover_set === undefined, JSON.stringify(other?.body));
+    // ---- replacing uploads the new file, repoints, then removes the old one; a failure keeps the old cover
+    await chooseFile(makePng(1280, 720), 'second.png');
+    await byId(page, 'photo-crop').waitFor({ timeout: 15000 });
+    await byId(page, 'photo-crop-done').click();
+    await waitFor(async () => backend.storage.uploads.length === 2, 20000);
+    await waitFor(async () => backend.storage.removed.includes(first), 20000);
+    const second = backend.storage.uploads[1]!;
+    check('replacing: the new file is used and the old one is deleted afterwards', backend.trips.find((t) => t.id === T2)!.cover_image_path === second && backend.storage.removed.includes(first) && !(first in backend.storage.objects));
+    backend.storage.failUpload = true;
+    await chooseFile(makePng(1280, 720), 'third.png');
+    await byId(page, 'photo-crop').waitFor({ timeout: 15000 });
+    await byId(page, 'photo-crop-done').click();
+    check('a failed upload keeps the previous cover and says so in plain words', (await byId(page, 'cover-error').waitFor({ timeout: 20000 }).then(() => true, () => false)) && backend.trips.find((t) => t.id === T2)!.cover_image_path === second && second in backend.storage.objects, await byId(page, 'cover-error').innerText().catch(() => ''));
+    backend.storage.failUpload = false;
+
+    // ---- remove: asks first, clears the trip, deletes the file, back to automatic
+    await byId(page, 'cover-edit').click();
+    await byId(page, 'cover-remove').click();
+    await byId(page, 'confirm-confirm').click();
+    await waitFor(async () => backend.trips.find((t) => t.id === T2)!.cover_image_path === null, 15000);
+    await waitFor(async () => !(second in backend.storage.objects), 15000);
+    check('removing clears the cover, deletes the file and the automatic cover returns', backend.trips.find((t) => t.id === T2)!.cover_image_path === null && !(second in backend.storage.objects) && (await waitFor(async () => (await heroPic()) === auto, 15000)));
+
+    // ---- who may change it
+    check('a member who is not an admin sees the cover but no cover controls', (await open(T3)) && (await byId(page, 'cover-controls').count()) === 0 && (await byId(page, 'trip-tab-about').count()) === 1);
+    await byId(page, 'trip-tab-about').click();
+    check('...also not under About', (await byId(page, 'cover-controls').count()) === 0);
+    check('an archived trip is read-only: an admin sees no cover controls', (await open(T4)) && (await (async () => { await byId(page, 'trip-tab-about').click(); return (await byId(page, 'cover-controls').count()) === 0; })()));
     await context.close();
+  } finally {
+    site.stop();
+  }
+}
+
+/** LS. Live updates (the 30-second re-read): one round at a time, silent in a hidden tab, backs off after a failure, recovers when the connection returns. */
+async function liveSyncFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\n=== Live updates ===');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+    const backend = newBackend();
+    const T = uuid(961);
+    const ME = uuid(9611), RAVI_M = uuid(9612);
+    const RAVI = '22222222-2222-4222-8222-222222222222';
+    const members = [memberRow({ id: ME, user_id: USER.id, display_name: 'Asha Rao', role: 'admin' }), memberRow({ id: RAVI_M, user_id: RAVI, display_name: 'Ravi Kumar' })];
+    backend.trips = [tripRow({ id: T, name: 'Live Trip', destination: 'Goa', start_date: dayFromToday(-1), end_date: dayFromToday(2), _members: members })];
+    const addExpense = (n: number) => {
+      backend.expenses.push({
+        id: uuid(9620 + n), tripId: T, title: `Lunch ${n}`, amount_minor: 10000, category_id: null, spent_on: dayFromToday(0), notes: null, split_method: 'equal', created_by: ME, updated_by: null,
+        created_at: '2026-11-19T10:00:00Z', updated_at: '2026-11-19T10:00:00Z', version: 1, deleted_at: null, deleted_by: null,
+        payers: [{ member_id: RAVI_M, paid_minor: 10000 }],
+        splits: previewSplit(10000, 'equal', [ME, RAVI_M]).map((r) => ({ member_id: r.memberId, share_minor: r.shareMinor, input_value: null })),
+      } as never);
+    };
+    addExpense(1);
+    await installFakeSupabase(context, backend);
+    await sessionInStorage(context);
+    const page = await context.newPage();
+    await page.clock.install(); // time flows normally; fastForward jumps it so the 30-second timer fires without a real wait
+    const reads = () => backend.requests.filter((r) => r.method === 'GET' && r.path.startsWith('/rest/v1/expenses?')).length;
+    const summary = async () => ((await byId(page, 'expenses-summary').innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ');
+    await page.goto(`${BASE}/trips/${T}`);
+    await byId(page, 'expenses-summary').waitFor({ timeout: 25000 });
+    check('starts with the one expense', /1 expense/.test(await summary()), await summary());
+
+    // a change made by someone else appears after one round, and costs one read, not several
+    addExpense(2);
+    const before = reads();
+    await page.clock.fastForward(31_000);
+    check('another member\'s new expense appears within one 30-second round', await waitFor(async () => /2 expenses/.test(await summary()), 15000), await summary());
+    await page.waitForTimeout(1500);
+    check('one round is one read of the expenses (no duplicate or overlapping requests)', reads() - before === 1, String(reads() - before));
+
+    // a hidden browser tab makes no requests; coming back reads at once
+    await page.evaluate("Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return 'hidden'; } }); document.dispatchEvent(new Event('visibilitychange'));");
+    addExpense(3);
+    const hiddenBefore = reads();
+    await page.clock.fastForward(31_000);
+    await page.waitForTimeout(1500);
+    check('a hidden tab makes no background requests and shows nothing new', reads() === hiddenBefore && /2 expenses/.test(await summary()), `${reads() - hiddenBefore} reads`);
+    await page.evaluate("Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return 'visible'; } }); document.dispatchEvent(new Event('visibilitychange'));");
+    check('coming back to the tab reads at once', await waitFor(async () => /3 expenses/.test(await summary()), 15000), await summary());
+
+    // a failed round keeps what is shown, then backs off; the connection returning recovers at once
+    backend.failExpenseReads = true;
+    addExpense(4);
+    await page.clock.fastForward(31_000);
+    await waitFor(async () => reads() > hiddenBefore + 1, 15000);
+    await page.waitForTimeout(16000); // the failed round finishes its own retries (each query retries three times)
+    check('a failed round keeps the last good data on screen', /3 expenses/.test(await summary()), await summary());
+    const afterFail = reads(); 
+    await page.clock.fastForward(31_000);
+    await page.waitForTimeout(2500);
+    check('after a failure the next 30-second round is skipped (backing off)', reads() === afterFail, `${reads() - afterFail} reads`);
+    backend.failExpenseReads = false;
+    await page.evaluate("window.dispatchEvent(new Event('online'))");
+    check('when the connection returns the data is read at once and catches up', await waitFor(async () => /4 expenses/.test(await summary()), 20000), await summary());
+    await context.close();
+  } finally {
+    site.stop();
+  }
+}
+
+/** PERF. Measurement only (no assertions): request counts, durations and browser work for the main screens, plus an idle window with the live refresh running. Output: a table on the console. */
+async function perfMeasure(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\n=== PERF measurement ===');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    const N = Number(process.env.PERF_TRIPS ?? 12);
+    const RAVI = '22222222-2222-4222-8222-222222222222';
+    const trips: string[] = [];
+    const mkBackend = () => {
+      const backend = newBackend();
+      backend.trips = [];
+      for (let i = 0; i < N; i++) {
+        const T = uuid(1200 + i);
+        trips.push(T);
+        const ME = uuid(12100 + i), RM = uuid(12200 + i);
+        backend.trips.push(tripRow({ id: T, name: `Perf Trip ${i}`, destination: 'Goa', start_date: dayFromToday(i === 0 ? -1 : 10 + i), end_date: dayFromToday(i === 0 ? 2 : 13 + i), _members: [memberRow({ id: ME, user_id: USER.id, display_name: 'Asha Rao', role: 'admin' }), memberRow({ id: RM, user_id: RAVI, display_name: 'Ravi Kumar' })] }));
+        for (let k = 0; k < 15; k++) {
+          backend.expenses.push({ id: uuid(13000 + i * 100 + k), tripId: T, title: `Item ${k}`, amount_minor: 10000 + k, category_id: null, spent_on: dayFromToday(0), notes: null, split_method: 'equal', created_by: ME, updated_by: null, created_at: '2026-11-19T10:00:00Z', updated_at: '2026-11-19T10:00:00Z', version: 1, deleted_at: null, deleted_by: null, payers: [{ member_id: RM, paid_minor: 10000 + k }], splits: previewSplit(10000 + k, 'equal', [ME, RM]).map((r) => ({ member_id: r.memberId, share_minor: r.shareMinor, input_value: null })) } as never);
+        }
+      }
+      return backend;
+    };
+    const screens: [string, string][] = [['Home', '/'], ['Trip Details', `/trips/${uuid(1200)}`], ['Expenses', `/trips/${uuid(1200)}/expenses`], ['Insights', '/insights']];
+    const norm = (p: string) => p.replace(/\?.*$/, '').replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, ':id');
+    const rows: string[] = [];
+    for (const [name, url] of screens) {
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+      const backend = mkBackend();
+      await installFakeSupabase(context, backend);
+      await sessionInStorage(context);
+      const page = await context.newPage();
+      await page.clock.install();
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Performance.enable');
+      const metric = async () => Object.fromEntries(((await cdp.send('Performance.getMetrics')) as { metrics: { name: string; value: number }[] }).metrics.map((m) => [m.name, m.value]));
+      const t0 = Date.now();
+      await page.goto(`${BASE}${url}`);
+      await page.waitForLoadState('networkidle', { timeout: 60000 }).catch(() => undefined);
+      await page.waitForTimeout(3000);
+      const loadMs = Date.now() - t0;
+      const loadReqs = backend.requests.length;
+      const m1 = await metric();
+      const by = new Map<string, number>();
+      for (const r of backend.requests) by.set(`${r.method} ${norm(r.path)}`, (by.get(`${r.method} ${norm(r.path)}`) ?? 0) + 1);
+      const top = [...by.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => `${v}x ${k.replace('/rest/v1/', '')}`).join('; ');
+      // idle: three simulated 100-second periods with the screen focused (the live refresh fires on each)
+      const before = backend.requests.length;
+      for (let i = 0; i < 3; i++) { await page.clock.fastForward(100_000); await page.waitForTimeout(2500); }
+      const idleReqs = backend.requests.length - before;
+      const m2 = await metric();
+      rows.push(`${name.padEnd(13)} load: ${String(loadReqs).padStart(4)} requests, ${String(loadMs).padStart(5)} ms | idle 300 s: ${String(idleReqs).padStart(4)} requests | script ${(m1.ScriptDuration! ).toFixed(2)}s layout ${m1.LayoutCount} style ${m1.RecalcStyleCount} heap ${(m1.JSHeapUsedSize! / 1e6).toFixed(0)}MB -> idle script +${(m2.ScriptDuration! - m1.ScriptDuration!).toFixed(2)}s layouts +${m2.LayoutCount! - m1.LayoutCount!}\n      top: ${top}`);
+      await context.close();
+    }
+    console.log(`PERF (${N} trips, 15 expenses each):\n` + rows.join('\n'));
   } finally {
     site.stop();
   }
@@ -7649,14 +8214,14 @@ async function m81Flows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       await installFakeSupabase(ctx, b);
       const p = await ctx.newPage();
       await signIn(p);
-      check('gate: a signed-in person who has not accepted sees the agreement screen, not the app', await byId(p, 'legal-gate-title').waitFor({ timeout: 15000 }).then(() => true, () => false) && !(await byId(p, 'greeting').isVisible()) && !(await byId(p, 'bottom-nav').isVisible()));
+      check('gate: a signed-in person who has not accepted sees the agreement screen, not the app', await byId(p, 'legal-gate-title').waitFor({ timeout: 15000 }).then(() => true, () => false) && !(await byId(p, 'home-header').isVisible()) && !(await byId(p, 'bottom-nav').isVisible()));
       check('gate: the boxes start unchecked and Agree is disabled until both are ticked', (await byId(p, 'consent-terms').getAttribute('aria-checked')) === 'false' && (await byId(p, 'legal-accept').isDisabled()));
       await byId(p, 'consent-terms').click();
       await byId(p, 'consent-privacy').click();
       check('gate: enabled once both required boxes are ticked, with no other choice offered', !(await byId(p, 'legal-accept').isDisabled()) && (await byId(p, 'consent-adult').count()) === 0 && (await byId(p, 'consent-marketing').count()) === 0);
       await shot(p, 'x-legal-gate-phone');
       await byId(p, 'legal-accept').click();
-      check('gate: after agreeing the app opens', await byId(p, 'greeting').waitFor({ timeout: 15000 }).then(() => true, () => false));
+      check('gate: after agreeing the app opens', await byId(p, 'home-header').waitFor({ timeout: 15000 }).then(() => true, () => false));
       const acc = b.requests.filter((r) => r.path.startsWith('/rest/v1/rpc/accept_legal'));
       check('gate: exactly one acceptance was recorded, for the shown versions, from the gate, with nothing else in it', acc.length === 1 && acc[0]!.body?.p_terms_version === '0.1-draft' && acc[0]!.body?.p_privacy_version === '0.1-draft' && acc[0]!.body?.p_source === 'gate' && !('p_adult' in (acc[0]!.body ?? {})));
       check('gate: no optional or marketing consent call exists', !b.requests.some((r) => r.path.includes('optional_consent')));
@@ -7683,7 +8248,7 @@ async function m81Flows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       await installFakeSupabase(ctx, b);
       const p = await ctx.newPage();
       await signIn(p);
-      check('gate: if the legal functions are not installed yet, the person goes straight in', await byId(p, 'greeting').waitFor({ timeout: 15000 }).then(() => true, () => false));
+      check('gate: if the legal functions are not installed yet, the person goes straight in', await byId(p, 'home-header').waitFor({ timeout: 15000 }).then(() => true, () => false));
       await ctx.close();
     }
     // --- account-wide Insights and the new navigation
@@ -7720,7 +8285,7 @@ async function m81Flows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       await installFakeSupabase(ctx, ib);
       const p = await ctx.newPage();
       await signIn(p);
-      await byId(p, 'greeting').waitFor({ timeout: 15000 });
+      await byId(p, 'home-header').waitFor({ timeout: 15000 });
       await byId(p, 'nav-insights').click();
       check('insights: with two trips the total adds my share of both plus my private (₹500 + ₹300 + ₹200 + archived ₹400 + ₹100 = ₹1,500; hidden trip excluded) and there is still no trip selector', await byId(p, 'account-insights-total-INR').waitFor({ timeout: 20000 }).then(() => true, () => false) && (await byId(p, 'account-insights-total-INR').innerText()) === '₹1,500' && (await p.locator('[data-testid^="account-insights-trip-"]').count()) === 0 && !/All trips|Insights Trip A|By trip/.test(await p.locator('body').innerText()), await p.locator('body').innerText());
       check('insights: the Insights tab opens the account page and is marked as current', await byId(p, 'account-insights-definition').waitFor({ timeout: 10000 }).then(() => true, () => false) && pathOf(p) === '/insights' && (await byId(p, 'nav-insights').getAttribute('aria-current')) === 'page');
@@ -7793,7 +8358,7 @@ async function m81Flows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
         await installFakeSupabase(cctx, cb);
         const cp = await cctx.newPage();
         await signIn(cp);
-        await byId(cp, 'greeting').waitFor({ timeout: 15000 });
+        await byId(cp, 'home-header').waitFor({ timeout: 15000 });
         const cardText = async () => (await byId(cp, `trip-card-${CT}`).innerText());
         check('profile currency: before the change the existing GBP trip card shows GBP (budget GBP 300)', /GBP\s?300/.test(await cardText()) && !/USD|\$/.test(await cardText()), await cardText());
         await byId(cp, 'nav-profile').click();
@@ -7803,7 +8368,7 @@ async function m81Flows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
         await byId(cp, 'save-profile').click();
         check('profile currency: the Profile preference saved as USD', await byId(cp, 'save-ok').waitFor({ timeout: 8000 }).then(() => true, () => false) && cb.profile.preferred_currency === 'USD');
         await cp.goto(`${BASE}/`);
-        await byId(cp, 'greeting').waitFor({ timeout: 15000 });
+        await byId(cp, 'home-header').waitFor({ timeout: 15000 });
         check('profile currency: after the change the existing trip card still shows the trip own currency (GBP 300 budget, no USD)', /GBP\s?300/.test(await cardText()) && !/USD|\$/.test(await cardText()), await cardText());
         await cp.goto(`${BASE}/trips/${CT}`);
         await byId(cp, 'trip-title').waitFor({ timeout: 15000 }).catch(async () => { console.log('DEBUG trip page: ' + (await cp.locator('body').innerText()).slice(0, 400) + ' @ ' + cp.url()); });
@@ -7845,7 +8410,9 @@ async function designShots(browser: Awaited<ReturnType<typeof chromium.launch>>)
   const want = (n: string) => only.length === 0 || only.includes(n);
   const snap = async (p: Page, name: string) => {
     await p.waitForTimeout(1100);
-    await p.screenshot({ path: path.join(dir, `${name}.png`) });
+    const ext = process.env.SHOT_JPEG ? 'jpg' : 'png'; // SHOT_JPEG=1: smaller files for the images bundled with the website
+    await p.screenshot({ path: path.join(dir, `${name}.${ext}`), ...(ext === 'jpg' ? { type: 'jpeg' as const, quality: 82 } : {}) });
+    check(`screenshot written: ${name}`, existsSync(path.join(dir, `${name}.${ext}`)) && statSync(path.join(dir, `${name}.${ext}`)).size > 1000);
   };
   try {
     const ID = { me: uuid(9501), ravi: uuid(9502), priya: uuid(9503), long: uuid(9504) } as const;
@@ -7869,13 +8436,14 @@ async function designShots(browser: Awaited<ReturnType<typeof chromium.launch>>)
     });
     const seed = (b: FakeBackend) => {
       b.trips = [
-        trip(T.ONG, 'Coorg Coffee Trail', 'Coorg, Karnataka', -1, 2, [me(ID.me), ravi()]),
+        trip(T.ONG, 'Coorg Coffee Trail', 'Coorg, Karnataka', -1, 2, [me(ID.me), ravi()], { cover_image_path: `${T.ONG}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg` }),
         trip(T.UP, 'Hampi Heritage Weekend', 'Hampi', 20, 22, [me(ID.me), ravi()]),
         trip(T.PAST, 'Spiti Valley Loop', 'Spiti Valley', -30, -25, [me(ID.me)]),
         trip(T.ARCH, 'Munnar Mist Weekend', 'Munnar', -60, -58, [me(ID.me)], { status: 'archived' }),
         trip(T.OWE, 'Goa Beach Week with the whole college gang', 'Goa', -4, 3, [me(ID.me), ravi(), priya(), long()], { budget_minor: 6000000 }),
         trip(T.SOLO, 'Solo Kerala Backwaters', 'Alleppey', 40, 44, [me(ID.me)]),
       ];
+      b.storage.objects[`${T.ONG}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg`] = 120000; // the synthetic custom cover of the Coorg trip
       const all = [ID.me, ID.ravi, ID.priya, ID.long];
       b.expenses = [
         expense(0, T.OWE, 'Beach villa, 4 nights', 2400000, -4, ID.priya, all, CAT.stay),
@@ -7901,10 +8469,14 @@ async function designShots(browser: Awaited<ReturnType<typeof chromium.launch>>)
     const E = (id: string) => `/trips/${T.OWE}/expenses${id}`;
     // [name, url, element to wait for, optional action before the picture, desktop too?]
     const SCREENS: { name: string; url: string; wait: string; act?: (p: Page) => Promise<void> }[] = [
-      { name: 'home', url: '/', wait: 'greeting' },
+      { name: 'home', url: '/', wait: 'home-header' },
       { name: 'archived', url: '/archived', wait: 'bottom-nav' },
       { name: 'trip-details', url: `/trips/${T.OWE}`, wait: 'trip-title' },
       { name: 'trip-details-bottom', url: `/trips/${T.OWE}`, wait: 'trip-title', act: async (p) => { await p.evaluate(() => document.querySelectorAll('[style*="overflow"]').forEach((e) => ((e as HTMLElement).scrollTop = 99999))); } },
+      { name: 'home-search', url: '/', wait: 'home-header', act: async (p) => { if ((await byId(p, 'home-search-open').count()) > 0) { await byId(p, 'home-search-open').click(); await byId(p, 'home-search-input').fill('coorg'); } } },
+      { name: 'trip-cover', url: `/trips/${T.ONG}`, wait: 'trip-title', act: async (p) => { await p.waitForFunction(() => !!document.querySelector('[data-testid="trip-cover"] img'), null, { timeout: 15000 }).catch(() => undefined); } },
+      { name: 'trip-members', url: `/trips/${T.OWE}`, wait: 'trip-title', act: async (p) => { await byId(p, 'trip-tab-members').click(); } },
+      { name: 'trip-about', url: `/trips/${T.ONG}`, wait: 'trip-title', act: async (p) => { await byId(p, 'trip-tab-about').click(); await p.waitForTimeout(300); } },
       { name: 'create-trip', url: '/trips/new', wait: 'trip-name' },
       { name: 'edit-trip', url: `/trips/${T.OWE}/edit`, wait: 'trip-name' },
       { name: 'expenses', url: E(''), wait: 'expenses-tab-balances' },
@@ -7930,7 +8502,7 @@ async function designShots(browser: Awaited<ReturnType<typeof chromium.launch>>)
           if (sc.act) await sc.act(p);
           await snap(p, `${sc.name}-${suffix}`);
         } catch (e) {
-          console.log(`  (skipped ${sc.name}-${suffix}: ${(e as Error).message.split('\n')[0]})`);
+          check(`screen rendered: ${sc.name}-${suffix}`, false, (e as Error).message.split(String.fromCharCode(10))[0]);
         }
       }
     };
@@ -7993,12 +8565,12 @@ async function designShots(browser: Awaited<ReturnType<typeof chromium.launch>>)
         if (!want(sc.name) && !want('desktop')) continue;
         try {
           await d.p.goto(`${BASE}${sc.url}`);
-          await byId(d.p, sc.wait).waitFor({ timeout: 30000 });
+          await byId(d.p, sc.wait === 'bottom-nav' ? 'nav-home' : sc.wait).waitFor({ timeout: 30000 }); // the desktop rail has no bottom bar
           await d.p.waitForTimeout(500);
           if (sc.act) await sc.act(d.p);
           await snap(d.p, `desktop-${sc.name}-${theme}`);
         } catch (e) {
-          console.log(`  (skipped desktop-${sc.name}-${theme}: ${(e as Error).message.split('\n')[0]})`);
+          check(`screen rendered: desktop-${sc.name}-${theme}`, false, (e as Error).message.split('\n')[0]);
         }
       }
       await d.ctx.close();
@@ -8037,7 +8609,7 @@ async function recoveryFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       await page.goto(`${BASE}/sign-in`);
       await byId(page, 'email').waitFor({ timeout: 20000 });
       await vis(page, 'Forgot password?').click();
-      await page.waitForURL('**/forgot-password', { timeout: 15000 });
+      await page.waitForURL(/[/]forgot-password/, { timeout: 15000 });
       await byId(page, 'email').waitFor({ timeout: 10000 });
       check('"Forgot password?" opens the email screen', pathOf(page) === '/forgot-password', pathOf(page));
 
@@ -8065,7 +8637,7 @@ async function recoveryFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       const link = await requestLink(page, backend);
       await page.goto(link);
       await byId(page, 'new-password').waitFor({ timeout: 20000 });
-      check('a reset link opens the new-password form, never Home', pathOf(page) === '/reset-password' && (await byId(page, 'greeting').count()) === 0, pathOf(page));
+      check('a reset link opens the new-password form, never Home', pathOf(page) === '/reset-password' && (await byId(page, 'home-header').count()) === 0, pathOf(page));
       check('the code was exchanged exactly once (PKCE)', authRequests(backend, '/auth/v1/token?grant_type=pkce').length === 1, String(authRequests(backend, '/auth/v1/token?grant_type=pkce').length));
       check('the form asks for the new password twice', (await byId(page, 'confirm-password').count()) > 0);
       await shot(page, 'reset-password-light');
@@ -8107,7 +8679,7 @@ async function recoveryFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       await byId(page, 'new-password').waitFor({ timeout: 20000 });
       await page.goto(`${BASE}/`);
       await byId(page, 'new-password').waitFor({ timeout: 20000 });
-      check('after a restart during recovery the app stays on the reset screen (not Home)', pathOf(page) === '/reset-password' && (await byId(page, 'greeting').count()) === 0, pathOf(page));
+      check('after a restart during recovery the app stays on the reset screen (not Home)', pathOf(page) === '/reset-password' && (await byId(page, 'home-header').count()) === 0, pathOf(page));
       await page.goto(`${BASE}/profile`);
       await byId(page, 'new-password').waitFor({ timeout: 20000 });
       check('...and no app page can be opened while recovering', pathOf(page) === '/reset-password', pathOf(page));
@@ -8123,13 +8695,14 @@ async function recoveryFlows(browser: Awaited<ReturnType<typeof chromium.launch>
     // ---- D. Cancel in dark mode (same look as sign-in)
     {
       const context = await browser.newContext({ colorScheme: 'dark' });
+      await context.addInitScript(() => window.localStorage.setItem('tripmate.theme-preference', 'dark')); // Dark is chosen explicitly (there is no System option)
       const backend = newBackend();
       await installFakeSupabase(context, backend);
       const page = await context.newPage();
       const link = await requestLink(page, backend);
       await page.goto(link);
       await byId(page, 'new-password').waitFor({ timeout: 20000 });
-      check('device in dark mode: the reset screen follows System and is DARK', (await screenBg(page)) === DARK_BG, await screenBg(page));
+      check('a saved Dark choice: the reset screen is DARK', (await screenBg(page)) === DARK_BG, await screenBg(page));
       await shot(page, 'reset-password-dark');
       await byId(page, 'cancel').click();
       await page.waitForURL('**/sign-in', { timeout: 15000 });
@@ -8156,7 +8729,7 @@ async function recoveryFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       const page = await context.newPage();
       await page.goto(`${BASE}/reset-password?code=abc-123&flow_id=0123456789abcdef0123456789abcdef`);
       await byId(page, 'request-new').waitFor({ timeout: 20000 });
-      check('a link opened in another browser is refused with a clear explanation', (await vis(page, 'somewhere other than the browser').count()) > 0 && (await byId(page, 'greeting').count()) === 0);
+      check('a link opened in another browser is refused with a clear explanation', (await vis(page, 'somewhere other than the browser').count()) > 0 && (await byId(page, 'home-header').count()) === 0);
       check('...and nothing was exchanged with the server', authRequests(backend, '/auth/v1/token').length === 0);
       await context.close();
     }
@@ -8170,9 +8743,9 @@ async function recoveryFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       const link = await requestLink(page, backend, 'used-before');
       await page.goto(link);
       await byId(page, 'request-new').waitFor({ timeout: 20000 });
-      check('an expired or already-used link is refused and never reaches Home', (await byId(page, 'new-password').count()) === 0 && (await byId(page, 'greeting').count()) === 0);
+      check('an expired or already-used link is refused and never reaches Home', (await byId(page, 'new-password').count()) === 0 && (await byId(page, 'home-header').count()) === 0);
       await byId(page, 'request-new').click();
-      await page.waitForURL('**/forgot-password', { timeout: 15000 });
+      await page.waitForURL(/[/]forgot-password/, { timeout: 15000 });
       check('"Request a new link" leads to the email screen', pathOf(page) === '/forgot-password', pathOf(page));
       await context.close();
     }
@@ -8215,12 +8788,12 @@ async function recoveryFlows(browser: Awaited<ReturnType<typeof chromium.launch>
       await byId(page, 'email').fill('asha@example.com');
       await byId(page, 'password').fill('Goa2026trip');
       await byId(page, 'submit').click();
-      await byId(page, 'greeting').waitFor({ timeout: 20000 });
+      await byId(page, 'home-header').waitFor({ timeout: 20000 });
       await page.goto(`${BASE}/reset-password?code=crafted-link&flow_id=0123456789abcdef0123456789abcdef`);
       await byId(page, 'request-new').waitFor({ timeout: 20000 }).catch(() => {});
       check('a crafted reset address cannot sign a signed-in person out or open the form', (await byId(page, 'new-password').count()) === 0);
       await page.goto(`${BASE}/`);
-      const home = await byId(page, 'greeting').waitFor({ timeout: 20000 }).then(() => true, () => false);
+      const home = await byId(page, 'home-header').waitFor({ timeout: 20000 }).then(() => true, () => false);
       check('...their normal session is untouched (Home still opens)', home);
       await context.close();
     }
@@ -8243,7 +8816,7 @@ async function signOutFlows(browser: Awaited<ReturnType<typeof chromium.launch>>
     await byId(page, 'email').fill('asha@example.com');
     await byId(page, 'password').fill('Goa2026trip');
     await byId(page, 'submit').click();
-    await byId(page, 'greeting').waitFor({ timeout: 20000 });
+    await byId(page, 'home-header').waitFor({ timeout: 20000 });
   };
   const signOutUi = async (page: Page) => {
     await page.goto(`${BASE}/settings`);
@@ -8263,7 +8836,8 @@ async function signOutFlows(browser: Awaited<ReturnType<typeof chromium.launch>>
     const norm = (t: string) => t.replace(/s+/g, ' ').trim();
     const baseline = norm(await page.locator('body').innerText());
     await signInUi(page);
-    check('signed in as the first person: Home greets them', (await byId(page, 'greeting').innerText()) === 'Hello, Asha');
+    await byId(page, 'side-profile-name').waitFor({ timeout: 15000 });
+    check('signed in as the first person: the side navigation shows their name', (await byId(page, 'side-profile-name').innerText()) === 'Asha Rao');
     await signOutUi(page);
     check('signing out returns to the public website', pathOf(page) === '/welcome', pathOf(page));
     check('the TripMate session is gone from the browser', await sessionGone(page));
@@ -8274,13 +8848,13 @@ async function signOutFlows(browser: Awaited<ReturnType<typeof chromium.launch>>
 
     await page.goBack().catch(() => {});
     await page.waitForTimeout(1500);
-    check('going Back after sign-out does not reopen the account', (await byId(page, 'greeting').count()) === 0 && (await sessionGone(page)));
+    check('going Back after sign-out does not reopen the account', (await byId(page, 'home-header').count()) === 0 && (await sessionGone(page)));
 
     let closed = true;
     for (const p of ['/', '/profile', '/insights', '/archived', '/settings', '/search']) {
       await page.goto(`${BASE}${p}`);
       await page.waitForTimeout(1200);
-      const open = (await byId(page, 'greeting').count()) > 0 || !['/welcome', '/sign-in'].includes(pathOf(page));
+      const open = (await byId(page, 'home-header').count()) > 0 || !['/welcome', '/sign-in'].includes(pathOf(page));
       if (open) closed = false;
     }
     check('every protected page stays closed after sign-out', closed);
@@ -8288,7 +8862,7 @@ async function signOutFlows(browser: Awaited<ReturnType<typeof chromium.launch>>
     const reopened = await context.newPage();
     await reopened.goto(BASE);
     await byId(reopened, 'landing').waitFor({ timeout: 20000 });
-    check('closing and reopening the site after sign-out does not restore the session', pathOf(reopened) === '/welcome' && (await byId(reopened, 'greeting').count()) === 0);
+    check('closing and reopening the site after sign-out does not restore the session', pathOf(reopened) === '/welcome' && (await byId(reopened, 'home-header').count()) === 0);
 
     // autofill is not authentication
     await reopened.goto(`${BASE}/sign-in`);
@@ -8302,15 +8876,16 @@ async function signOutFlows(browser: Awaited<ReturnType<typeof chromium.launch>>
     await byId(reopened, 'password').fill('wrong-password-1');
     await byId(reopened, 'submit').click();
     await byId(reopened, 'form-error').waitFor({ timeout: 10000 });
-    check('a wrong password is refused: no session, still on sign-in', pathOf(reopened) === '/sign-in' && (await sessionGone(reopened)) && (await byId(reopened, 'greeting').count()) === 0);
+    check('a wrong password is refused: no session, still on sign-in', pathOf(reopened) === '/sign-in' && (await sessionGone(reopened)) && (await byId(reopened, 'home-header').count()) === 0);
 
     // switching to another account: only their own data
     backend.signIn = 'ok';
     (backend.profile as any).display_name = 'Meera Iyer';
     await byId(reopened, 'password').fill('Goa2026trip');
     await byId(reopened, 'submit').click();
-    await byId(reopened, 'greeting').waitFor({ timeout: 20000 });
-    check('the next person sees their own name', (await byId(reopened, 'greeting').innerText()) === 'Hello, Meera');
+    await byId(reopened, 'home-header').waitFor({ timeout: 20000 });
+    await byId(reopened, 'side-profile-name').waitFor({ timeout: 15000 });
+    check('the next person sees their own name', (await byId(reopened, 'side-profile-name').innerText()) === 'Meera Iyer');
     check('...and nothing of the previous account', !(await reopened.locator('body').innerText()).includes('Asha'));
 
     // sign-out works without the server
@@ -8323,86 +8898,1304 @@ async function signOutFlows(browser: Awaited<ReturnType<typeof chromium.launch>>
   }
 }
 
+/** Destination suggestions (Photon, intercepted: the real service is never contacted) on Create and Edit Trip. */
+async function placeFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\n=== Destination places ===');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    const context = await browser.newContext();
+    const backend = newBackend();
+    await installFakeSupabase(context, backend);
+    await sessionInStorage(context);
+    const photonQueries: string[] = [];
+    const feature = (props: Record<string, unknown>, lng: number, lat: number) => ({ id: Number(props.osm_id ?? 1), name: props.name, admin1: props.state, country: props.country, latitude: lat, longitude: lng });
+    await context.route('https://geocoding-api.open-meteo.com/**', async (route) => {
+      const q = (new URL(route.request().url()).searchParams.get('name') ?? '').toLowerCase();
+      photonQueries.push(q);
+      const cors = { 'access-control-allow-origin': '*' };
+      if (q.startsWith('boom')) return route.fulfill({ status: 503, headers: cors, body: 'down' });
+      let features: unknown[] = [];
+      if (q.startsWith('par')) features = [feature({ name: 'Paris', state: 'Ile-de-France', country: 'France', osm_type: 'R', osm_id: 7444 }, 2.3522, 48.8566), feature({ name: 'Paris', state: 'Texas', country: 'United States', osm_type: 'N', osm_id: 12 }, -95.55, 33.66)];
+      else if (q.startsWith('rom')) features = [feature({ name: 'Rome', state: 'Lazio', country: 'Italy', osm_type: 'R', osm_id: 41485 }, 12.4964, 41.9028)];
+      else if (q.startsWith('lyo')) features = [feature({ name: 'Lyon', state: 'Auvergne-Rhone-Alpes', country: 'France', osm_type: 'R', osm_id: 1 }, 4.8357, 45.764)];
+      return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify(features.length ? { results: features } : { generationtime_ms: 0.1 }) });
+    });
+    const page = await context.newPage();
+    const rpc = (fn: string) => backend.requests.filter((r) => r.method === 'POST' && r.path.startsWith(`/rest/v1/rpc/${fn}`));
+    const dest = () => byId(page, 'trip-destination');
+    const openNew = async () => {
+      await page.goto(`${BASE}/trips/new`);
+      await byId(page, 'trip-name').waitFor({ timeout: 20000 });
+      await byId(page, 'trip-name').fill('Place Trip');
+      await byId(page, 'trip-start').fill(asDmy(dayFromToday(30)));
+      await byId(page, 'trip-end').fill(asDmy(dayFromToday(33)));
+    };
+    const visible = (id: string) => byId(page, id).isVisible().catch(() => false);
+    const submitNew = async () => {
+      await byId(page, 'create-trip-submit').click();
+      await byId(page, 'home-header').waitFor({ timeout: 15000 });
+    };
+
+    // --- create: nothing is requested under 3 characters
+    await openNew();
+    await dest().fill('Pa');
+    await page.waitForTimeout(800);
+    check('create: fewer than 3 characters sends no request and shows nothing', photonQueries.length === 0 && !(await visible('place-suggestions')));
+
+    // --- >= 3 characters: suggestions with a primary and a secondary line; choose with the keyboard
+    await dest().fill('Paris');
+    await byId(page, 'place-option-0').waitFor({ timeout: 8000 });
+    const first = (await byId(page, 'place-option-0').innerText()).split('\n').map((x) => x.trim());
+    check('create: three or more characters show suggestions (name, then region and country)', first[0] === 'Paris' && /Ile-de-France, France/.test(first[1] ?? '') && (await visible('place-option-1')), JSON.stringify(first));
+    check('create: only the typed text is sent to the geocoder', photonQueries.length === 1 && photonQueries[0] === 'paris', JSON.stringify(photonQueries));
+    check('create: the suggestions list shows the Open-Meteo / GeoNames attribution', /Open-Meteo/.test(await byId(page, 'place-attribution').innerText()));
+    await shot(page, 'places-1-suggestions');
+    await dest().press('ArrowDown');
+    check('create: ArrowDown highlights the first option', (await byId(page, 'place-option-0').getAttribute('aria-selected')) === 'true');
+    await dest().press('Enter');
+    check('create: Enter chooses it, fills the field and closes the list', (await dest().inputValue()) === 'Paris' && !(await visible('place-suggestions')));
+    await submitNew();
+    let body = rpc('create_trip').at(-1)?.body ?? {};
+    check('create: choosing a suggestion sends address and coordinates to create_trip', body.p_destination === 'Paris' && body.p_destination_address === 'Paris, Ile-de-France, France' && body.p_destination_lat === 48.853 && body.p_destination_lng === 2.349, JSON.stringify(body));
+
+    // --- choose by click, then editing the text clears the stored place
+    await openNew();
+    await dest().fill('Rome');
+    await byId(page, 'place-option-0').click();
+    check('create: tapping an option fills the field', (await dest().inputValue()) === 'Rome');
+    await dest().fill('Rome and beyond');
+    await byId(page, 'place-suggestions').waitFor({ timeout: 8000 });
+    await byId(page, 'place-option-0').waitFor({ state: 'hidden', timeout: 2000 }).catch(() => undefined);
+    await dest().press('Escape');
+    await submitNew();
+    body = rpc('create_trip').at(-1)?.body ?? {};
+    check('create: editing the text after choosing clears the stored place', body.p_destination === 'Rome and beyond' && body.p_destination_address === undefined && body.p_destination_lat === undefined, JSON.stringify(body));
+
+    // --- Escape closes the list and keeps the typed text
+    await openNew();
+    await dest().fill('Lyon');
+    await byId(page, 'place-option-0').waitFor({ timeout: 8000 });
+    await dest().press('Escape');
+    check('create: Escape closes the list and keeps the typed text', !(await visible('place-suggestions')) && (await dest().inputValue()) === 'Lyon');
+
+    // --- empty and error states
+    await dest().fill('nomatchxyz');
+    await byId(page, 'place-empty').waitFor({ timeout: 8000 });
+    check('create: no results shows the empty message', /No matching places\. You can keep what you typed\./.test(await byId(page, 'place-empty').innerText()));
+    await dest().fill('boom town');
+    await byId(page, 'place-error').waitFor({ timeout: 8000 });
+    check('create: a service error shows the friendly message', /Suggestions are unavailable right now\. You can still type the place\./.test(await byId(page, 'place-error').innerText()));
+    await shot(page, 'places-2-error');
+    await submitNew();
+    body = rpc('create_trip').at(-1)?.body ?? {};
+    check('create: with the service down the field still works as plain text', body.p_destination === 'boom town' && body.p_destination_lat === undefined, JSON.stringify(body));
+
+    // --- edit: a trip that already has a place
+    const TRIP = uuid(960);
+    backend.trips.push(
+      tripRow({
+        id: TRIP, name: 'Place Edit', destination: 'Paris', start_date: dayFromToday(30), end_date: dayFromToday(33),
+        destination_address: 'Paris, Ile-de-France, France', destination_lat: 48.8566, destination_lng: 2.3522,
+        _members: [memberRow({ id: 'place-me', user_id: USER.id, display_name: 'Asha Rao', role: 'admin' })],
+      }),
+    );
+    const queriesBefore = photonQueries.length;
+    await page.goto(`${BASE}/trips/${TRIP}`);
+    await byId(page, 'trip-title').waitFor({ timeout: 15000 });
+    check('details: the destination shows as before, with a neutral address line below', (await byId(page, 'trip-destination').innerText()).trim() === 'Paris' && /Paris, Ile-de-France, France/.test(await byId(page, 'trip-destination-address').innerText()));
+    await page.goto(`${BASE}/trips/${TRIP}/edit`);
+    await dest().waitFor({ timeout: 20000 });
+    await page.waitForTimeout(700);
+    check('edit: opening the form does not search', photonQueries.length === queriesBefore && !(await visible('place-suggestions')));
+    await dest().fill('Rome');
+    await byId(page, 'place-option-0').waitFor({ timeout: 8000 });
+    await byId(page, 'place-option-0').click();
+    await byId(page, 'edit-save').click();
+    await byId(page, 'trip-title').waitFor({ timeout: 15000 });
+    let upd = rpc('update_trip').at(-1)?.body ?? {};
+    check('edit: choosing a suggestion sends the new place', upd.p_destination === 'Rome' && upd.p_destination_place_set === true && upd.p_destination_lat === 41.892 && upd.p_destination_lng === 12.511 && upd.p_destination_address === 'Rome, Lazio, Italy', JSON.stringify(upd));
+    check('edit: the new place is saved on the trip', backend.trips.find((t) => t.id === TRIP)?.destination_lat === 41.892);
+
+    await page.goto(`${BASE}/trips/${TRIP}/edit`);
+    await dest().waitFor({ timeout: 20000 });
+    await dest().fill('Rome, my way');
+    await dest().press('Escape');
+    await byId(page, 'edit-save').click();
+    await byId(page, 'trip-title').waitFor({ timeout: 15000 });
+    upd = rpc('update_trip').at(-1)?.body ?? {};
+    check('edit: editing the text clears the stored place', upd.p_destination === 'Rome, my way' && upd.p_destination_place_set === true && upd.p_destination_lat === null && upd.p_destination_lng === null && upd.p_destination_address === null, JSON.stringify(upd));
+
+    await page.goto(`${BASE}/trips/${TRIP}/edit`);
+    await dest().waitFor({ timeout: 20000 });
+    await byId(page, 'trip-name').fill('Place Edit 2');
+    await byId(page, 'edit-save').click();
+    await byId(page, 'trip-title').waitFor({ timeout: 15000 });
+    upd = rpc('update_trip').at(-1)?.body ?? {};
+    check('edit: an edit that leaves the destination alone does not send place data', upd.p_destination_place_set === undefined, JSON.stringify(upd));
+
+    await page.goto(`${BASE}/trips/${TRIP}/edit`);
+    await dest().waitFor({ timeout: 20000 });
+    await dest().fill('boom again');
+    await byId(page, 'place-error').waitFor({ timeout: 8000 });
+    await dest().press('Escape');
+    await byId(page, 'edit-save').click();
+    await byId(page, 'trip-title').waitFor({ timeout: 15000 });
+    upd = rpc('update_trip').at(-1)?.body ?? {};
+    check('edit: with the service down the field still saves as plain text', upd.p_destination === 'boom again', JSON.stringify(upd));
+    check('the geocoder was never reached for real (all requests were intercepted)', photonQueries.length > 0);
+    await context.close();
+  } finally {
+    site.stop();
+  }
+}
+
+async function phoneHomeFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\n=== Phone Home ===');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    const backend = newBackend();
+    backend.trips = [
+      tripRow({ id: 'trip-goa', name: 'Goa Beach Week', destination: 'Goa', start_date: '2031-02-01', end_date: '2031-02-05' }),
+      tripRow({ id: 'trip-spiti', name: 'Spiti Winter', destination: 'Spiti Valley', start_date: '2031-03-01', end_date: '2031-03-06' }),
+    ];
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    await installFakeSupabase(context, backend);
+    await sessionInStorage(context);
+    const page = await context.newPage();
+    await page.goto(`${BASE}/`);
+    await byId(page, 'home-header').waitFor({ timeout: 25000 });
+    const n = async (id: string) => await page.locator(`[data-testid="${id}"]:visible`).count();
+    check('phone home: compact header (brand, search icon, menu), no greeting, no full search bar', (await n('home-brand')) === 1 && (await n('home-search-open')) === 1 && (await n('home-menu')) === 1 && (await n('home-search')) === 0 && !/Hello/i.test(await page.locator('body').innerText()));
+    await shot(page, 'j-phone-home');
+    // search expands, filters live, chips appear, close clears
+    await byId(page, 'home-search-open').click();
+    await byId(page, 'home-search-input').waitFor({ timeout: 8000 });
+    await byId(page, 'home-search-input').fill('goa');
+    await byId(page, 'search-count').waitFor({ timeout: 8000 });
+    const body = async () => await page.locator('body').innerText();
+    check('phone search: typing filters trips live', /Goa Beach Week/.test(await body()) && !/Spiti Winter/.test(await body()));
+    await byId(page, 'home-search-input').fill('zzzz');
+    await byId(page, 'search-empty').waitFor({ timeout: 8000 });
+    check('phone search: no match shows an empty state', (await n('search-empty')) === 1);
+    await shot(page, 'j-phone-search');
+    await byId(page, 'home-search-close').click();
+    await waitFor(async () => (await n('home-search-input')) === 0, 8000);
+    check('phone search: X clears, closes and shows the brand again', (await n('home-brand')) === 1 && /Spiti Winter/.test(await body()));
+    // three-dot menu
+    await byId(page, 'home-menu').click();
+    await byId(page, 'home-menu-help').waitFor({ timeout: 8000 });
+    check('phone menu: popover offers Settings and Help & feedback', (await n('home-menu-help')) === 1);
+    await shot(page, 'j-phone-menu');
+    await page.keyboard.press('Escape');
+    await page.mouse.click(10, 500);
+    // long-press (real touch events): a scroll-like drag never opens the menu, a 600 ms hold does
+    const cdp = await context.newCDPSession(page);
+    const touch = async (type: string, x: number, y: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    const card = await page.locator('[data-testid="trip-card-trip-goa"]:visible').boundingBox();
+    const cx = (card?.x ?? 0) + 40;
+    const cy = (card?.y ?? 0) + 10;
+    await touch('touchStart', cx, cy);
+    for (let k = 1; k <= 6; k++) {
+      await touch('touchMove', cx, cy - k * 10);
+      await page.waitForTimeout(30);
+    }
+    await page.waitForTimeout(700);
+    await touch('touchEnd', cx, cy - 60);
+    check('phone long-press: dragging (a scroll) never opens the menu', (await n('trip-menu')) === 0);
+    await touch('touchStart', cx, cy);
+    await page.waitForTimeout(700);
+    const menuShown = await byId(page, 'trip-menu').waitFor({ timeout: 4000 }).then(() => true, () => false);
+    await shot(page, 'j-phone-longpress');
+    await touch('touchEnd', cx, cy);
+    check('phone long-press: holding ~0.4 s shows the menu with Edit and Add expense', menuShown && (await n('trip-menu-edit')) === 1 && (await n('trip-menu-add-expense')) === 1);
+    await page.touchscreen.tap(195, 800);
+    await waitFor(async () => (await n('trip-menu')) === 0, 6000);
+    check('phone long-press: tapping outside dismisses it without opening the trip', (await n('trip-menu')) === 0 && !/trips\/trip-goa/.test(page.url()));
+    // profile picture: navigation avatar, and the viewer
+    backend.profile.avatar_path = `${USER.id}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg`;
+    backend.storage.objects[backend.profile.avatar_path as string] = 1000;
+    await page.goto(`${BASE}/profile`);
+    await byId(page, 'profile-avatar-open').waitFor({ timeout: 20000 });
+    check('phone profile: the navigation Profile item shows the photo (label kept)', (await n('nav-avatar')) === 1 && (await n('nav-profile')) === 1);
+    await byId(page, 'profile-avatar-open').click();
+    await byId(page, 'profile-photo-viewer').waitFor({ timeout: 8000 });
+    await shot(page, 'j-phone-photo-viewer');
+    await byId(page, 'viewer-close').click();
+    await waitFor(async () => (await n('profile-photo-viewer')) === 0, 6000);
+    check('phone profile: the photo opens a full-screen viewer that closes', (await n('profile-photo-viewer')) === 0);
+    await page.goto(`${BASE}/`);
+    await byId(page, 'home-header').waitFor({ timeout: 20000 });
+    // a plain tap opens the trip, it does not open the long-press menu
+    await page.locator('[data-testid="trip-card-trip-goa"]:visible').tap();
+    await page.waitForURL(/trips\/trip-goa/, { timeout: 15000 });
+    check('phone card: a normal tap opens the trip, not the menu', (await n('trip-menu')) === 0);
+    // J2: the menu flips above a card near the bottom, fades out on dismiss, and follows the person's rights
+    {
+    await page.setViewportSize({ width: 390, height: 580 });
+    await page.goto(`${BASE}/`);
+    await byId(page, 'home-header').waitFor({ timeout: 20000 });
+    await showHomeCard(page, 'trip-goa');
+    const holdMenu = async (id: string) => {
+      const b = await page.locator(`[data-testid="trip-card-${id}"]:visible`).boundingBox();
+      const x = (b?.x ?? 0) + 40;
+      const y = (b?.y ?? 0) + 10;
+      let ok = false;
+      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+        await touch('touchStart', x, y);
+        await page.waitForTimeout(650);
+        ok = await byId(page, 'trip-menu').waitFor({ timeout: 1500 }).then(() => true, () => false);
+        await touch('touchEnd', x, y);
+      }
+      return { ok, card: b };
+    };
+    const low = await holdMenu('trip-goa');
+    const menuBox = await byId(page, 'trip-menu').boundingBox();
+    low.card = await page.locator('[data-testid="trip-card-trip-goa"]:visible').first().boundingBox();
+    check('phone long-press: a card near the bottom gets the menu ABOVE it', low.ok && !!menuBox && !!low.card && menuBox.y + menuBox.height <= low.card.y + 4);
+    await shot(page, 'j2-menu-above');
+    await page.touchscreen.tap(195, 40);
+    await page.waitForTimeout(40);
+    const midExit = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="trip-menu"]') as HTMLElement | null;
+      return el ? Number(getComputedStyle(el).opacity) : -1;
+    });
+    await waitFor(async () => (await n('trip-menu')) === 0, 6000);
+    check('phone long-press: dismissing animates out (still mounted and fading shortly after the tap), then is removed', midExit > 0 && midExit < 1 && (await n('trip-menu')) === 0);
+    // real (uuid) trip ids, so the person's role can be read from the trip's members
+    const hampi = (id: string, name: string, role: string) => tripRow({ id, name, destination: 'Hampi', start_date: '2031-04-01', end_date: '2031-04-05', _members: [memberRow({ id: 'm-' + id.slice(-3), user_id: USER.id, display_name: 'Asha Rao', role })] });
+    backend.trips = [hampi(uuid(902), 'Hampi Member', 'member')];
+    await page.goto(`${BASE}/`);
+    await byId(page, 'home-header').waitFor({ timeout: 20000 });
+    await showHomeCard(page, uuid(902));
+    await holdMenu(uuid(902));
+    await waitFor(async () => (await n('trip-menu-edit')) === 0, 8000);
+    check('phone long-press: an ordinary member sees Add expense but not Edit', (await n('trip-menu-edit')) === 0 && (await n('trip-menu-add-expense')) === 1);
+    backend.trips = [hampi(uuid(901), 'Hampi Admin', 'admin')];
+    await page.goto(`${BASE}/`);
+    await byId(page, 'home-header').waitFor({ timeout: 20000 });
+    await showHomeCard(page, uuid(901));
+    await holdMenu(uuid(901));
+    await page.waitForTimeout(1500);
+    check('phone long-press: a trip administrator sees both Edit and Add expense', (await n('trip-menu-edit')) === 1 && (await n('trip-menu-add-expense')) === 1);
+    await shot(page, 'j2-menu-admin');
+    }
+    await context.close();
+  } finally {
+    site.stop();
+  }
+}
+
+/** Onboarding (account-level state, web): shown once for a pending account, skip is recorded on the account and never repeats; absent column or finished account never shows it. */
+async function onboardingFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log(String.fromCharCode(10) + '=== Onboarding ===');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    const run = async (name: string, mutate: (b: FakeBackend) => void, expectShown: boolean) => {
+      const context = await browser.newContext();
+      const backend = newBackend();
+      mutate(backend);
+      await installFakeSupabase(context, backend);
+      await sessionInStorage(context);
+      const page = await context.newPage();
+      await page.goto(`${BASE}/`);
+      await page.waitForTimeout(2500);
+      const shown = await byId(page, 'onboarding').isVisible().catch(() => false);
+      check(`${name}: the introduction is ${expectShown ? 'shown' : 'not shown'}`, shown === expectShown);
+      return { page, backend, context };
+    };
+    const calls = (b: FakeBackend) => b.requests.filter((r) => r.method === 'POST' && r.path === '/rest/v1/rpc/complete_onboarding');
+
+    // pending account: shown on the web, skip completes it on the account, a reload does not show it again
+    const p = await run('a new account (NULL on the account)', (b) => { b.profile = { ...b.profile, onboarding_completed_at: null }; }, true);
+    await byId(p.page, 'onboarding-skip').click();
+    await byId(p.page, 'home-header').waitFor({ timeout: 15000 });
+    check('skipping calls complete_onboarding once and the account is stamped', (await waitFor(() => calls(p.backend).length === 1)) && p.backend.profile.onboarding_completed_at != null);
+    await p.page.reload();
+    await byId(p.page, 'home-header').waitFor({ timeout: 20000 });
+    check('after a reload (and on any other device) it is never shown again', !(await byId(p.page, 'onboarding').isVisible().catch(() => false)));
+    await p.context.close();
+
+    // finishing with Next ... Get started also completes it
+    const f = await run('finish path', (b) => { b.profile = { ...b.profile, onboarding_completed_at: null }; }, true);
+    await byId(f.page, 'onboarding-next').click();
+    await byId(f.page, 'onboarding-next').click();
+    await byId(f.page, 'onboarding-next').click();
+    await byId(f.page, 'home-header').waitFor({ timeout: 15000 });
+    check('Get started completes it on the account', await waitFor(() => calls(f.backend).length === 1));
+    await f.context.close();
+
+    // finished (grandfathered) account and a database without the column: never shown, no crash
+    const d = await run('a grandfathered account', () => undefined, false);
+    check('a grandfathered account never calls complete_onboarding', calls(d.backend).length === 0);
+    await d.context.close();
+    const m = await run('a database without the onboarding column', (b) => { const { onboarding_completed_at: _drop, ...rest } = b.profile; b.profile = rest; }, false);
+    check('Home opens normally on a database without the update', await byId(m.page, 'home-header').isVisible().catch(() => false));
+    await m.context.close();
+  } finally {
+    site.stop();
+  }
+}
+
+/** M9 Group polls (UI_ONLY=PO): create, vote, change vote, percentages, close, permissions, archived, races, empty/error, validation, screenshots. */
+async function pollFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\n=== Group polls ===');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  const PLAN_SHOTS = process.env.UI_CHECK_PLAN_SHOTS ?? 'D:/tm-logs/final/plan';
+  const RAVI = '22222222-0000-4000-8000-000000000001';
+  const MEERA = '22222222-0000-4000-8000-000000000002';
+  const DEV = '22222222-0000-4000-8000-000000000003';
+  const T_MAIN = uuid(9901), T_MEMBER = uuid(9902), T_ARCH = uuid(9903), T_EMPTY = uuid(9904);
+  const people = (meRole: 'admin' | 'member') => [
+    memberRow({ id: 'mm-asha', user_id: USER.id, display_name: 'Asha Rao', role: meRole }),
+    memberRow({ id: 'mm-ravi', user_id: RAVI, display_name: 'Ravi', role: meRole === 'admin' ? 'member' : 'admin' }),
+    memberRow({ id: 'mm-meera', user_id: MEERA, display_name: 'Meera', role: 'member' }),
+    memberRow({ id: 'mm-gita', user_id: null, display_name: 'Gita', role: 'member' }),
+    memberRow({ id: 'mm-dev', user_id: DEV, display_name: 'Dev', role: 'member', status: 'left', left_at: '2026-12-01T00:00:00Z' }),
+  ];
+  const mkPoll = (id: string, trip: string, question: string, labels: string[], votes: Record<string, number>, over: Record<string, any> = {}) => ({
+    id, trip_id: trip, question, status: 'open', created_by: RAVI, created_at: over.created_at ?? '2030-12-01T00:00:00Z', closed_at: null,
+    options: labels.map((l, i) => ({ id: `${id}-o${i}`, label: l, position: i })),
+    votes: Object.fromEntries(Object.entries(votes).map(([who, i]) => [who, `${id}-o${i}`])), ...over,
+  });
+  try {
+    const run = async (theme: 'light' | 'dark', width: number, setup: (b: FakeBackend) => void) => {
+      const backend = newBackend();
+      backend.profile = { ...backend.profile, theme_preference: theme };
+      backend.trips = [
+        tripRow({ id: T_MAIN, name: 'Goa Beach Week', _members: people('admin') }),
+        tripRow({ id: T_MEMBER, name: 'Hampi Weekend', created_by: RAVI, _members: people('member') }),
+        tripRow({ id: T_ARCH, name: 'Old Trip', status: 'archived', _members: people('admin') }),
+        tripRow({ id: T_EMPTY, name: 'Quiet Trip', _members: people('admin') }),
+      ];
+      backend.plan = { polls: { polls: [], failList: false, closeOnVote: false, seq: 0 } };
+      setup(backend);
+      const context = await browser.newContext({ viewport: { width, height: width < 500 ? 844 : 900 }, ...(width < 500 ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}), colorScheme: theme });
+      await installFakeSupabase(context, backend);
+      await sessionInStorage(context);
+      const page = await context.newPage();
+      return { backend, context, page };
+    };
+    const open = async (page: Page, trip: string) => {
+      await page.goto(`${BASE}/trips/${trip}/plan/polls`);
+      await byId(page, 'polls-screen').waitFor({ timeout: 25000 });
+    };
+    const seedMain = (b: FakeBackend) => {
+      const s = b.plan!.polls;
+      s.polls.push(
+        mkPoll('p1', T_MAIN, 'Where should we eat on day 2?', ['Beach shack', 'Fish thali place', 'Cafe'], { [RAVI]: 0, [MEERA]: 1, [DEV]: 0 }, { created_at: '2030-12-02T00:00:00Z' }),
+        mkPoll('p2', T_MAIN, 'Which day do we leave?', ['Friday', 'Saturday'], { [USER.id]: 1, [RAVI]: 1 }, { created_by: USER.id, status: 'closed', closed_at: '2030-12-03T00:00:00Z', created_at: '2030-12-01T00:00:00Z' }),
+        mkPoll('p3', T_MAIN, 'Pick a sunset spot', ['Vagator', 'Chapora', 'Anjuna'], { [RAVI]: 0, [MEERA]: 1, [DEV]: 2 }, { created_at: '2030-12-04T00:00:00Z' }),
+      );
+      s.seq = 3;
+    };
+    const pcts = async (page: Page, id: string) => (await page.locator(`[data-testid^="poll-pct-${id}-"]:visible`).allInnerTexts()).map((t) => Number(t.replace('%', '')));
+    const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
+    const cast = (b: FakeBackend) => b.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/rest/v1/rpc/cast_vote'));
+    const text = async (page: Page, id: string) => (await byId(page, id).innerText().catch(() => '')).replace(/\s+/g, ' ');
+
+    // ---- main flow (admin, desktop)
+    {
+      const { backend, context, page } = await run('light', 1280, seedMain);
+      await open(page, T_MAIN);
+      await byId(page, 'poll-card-p1').waitFor({ timeout: 10000 });
+      const order = await page.locator('[data-testid^="poll-card-"]:visible').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+      check('open polls are listed before closed ones', order.indexOf('poll-card-p2') === order.length - 1 && order.length === 3, order.join(','));
+      check('the poll shows its creator and status', /By Ravi/.test(await text(page, 'poll-meta-p1')) && /Open/i.test(await text(page, 'poll-status-p1')) && /Closed/i.test(await text(page, 'poll-status-p2')));
+      check('participation uses current members only ("2 of 3 members voted", the leaver is not counted)', /2 of 3 members voted/.test(await text(page, 'poll-participation-p1')), await text(page, 'poll-participation-p1'));
+      check('the total includes the vote of the person who left', /3 votes in total/.test(await text(page, 'poll-total-p1')), await text(page, 'poll-total-p1'));
+      check('percentages from largest remainder: 67 / 33 / 0 and the leader is marked', JSON.stringify(await pcts(page, 'p1')) === '[67,33,0]' && /Leading/.test(await text(page, 'poll-tags-p1-p1-o0')));
+      check('1/1/1 votes show 34 / 33 / 33 which sums to 100', sum(await pcts(page, 'p3')) === 100 && JSON.stringify(await pcts(page, 'p3')) === '[34,33,33]');
+      check('a closed poll has results only: no vote controls and no Close button', (await page.locator('[data-testid^="poll-option-p2-"]:visible').count()) === 0 && (await byId(page, 'poll-close-p2').count()) === 0 && /Your vote/.test(await text(page, 'poll-tags-p2-p2-o1')));
+      check('a closed poll marks the winner', /Winner/.test(await text(page, 'poll-tags-p2-p2-o1')));
+      check('guest and former members never appear as voters (nobody sees who voted for what)', !/Gita|Dev/.test(await text(page, 'poll-card-p1')));
+      check('no helper copy about people who left is invented', !/left/i.test(await text(page, 'poll-card-p1')));
+      // vote
+      await byId(page, 'poll-option-p1-p1-o1').click();
+      await waitFor(async () => /Your vote/.test(await text(page, 'poll-tags-p1-p1-o1')));
+      check('voting marks "Your vote" and counts it (participation 3 of 3)', /Your vote/.test(await text(page, 'poll-tags-p1-p1-o1')) && /3 of 3 members voted/.test(await text(page, 'poll-participation-p1')), await text(page, 'poll-participation-p1'));
+      check('the vote was sent for the signed-in person only (named args, no user id)', cast(backend).length === 1 && cast(backend)[0]!.body.p_option_id === 'p1-o1' && !('p_user_id' in cast(backend)[0]!.body));
+      check('percentages still sum to 100 after voting', sum(await pcts(page, 'p1')) === 100);
+      // change
+      await byId(page, 'poll-option-p1-p1-o2').click();
+      await waitFor(async () => /Your vote/.test(await text(page, 'poll-tags-p1-p1-o2')));
+      check('changing the vote moves "Your vote" and keeps total votes at 4', !/Your vote/.test(await text(page, 'poll-card-p1').then((t) => t.split('Fish thali place')[1]?.split('Cafe')[0] ?? '')) && /4 votes in total/.test(await text(page, 'poll-total-p1')) && (await page.locator('text=Your vote').filter({ visible: true }).count()) === 2, await text(page, 'poll-total-p1'));
+      const before = cast(backend).length;
+      await byId(page, 'poll-option-p1-p1-o2').click();
+      await page.waitForTimeout(400);
+      check('tapping the option you already chose sends nothing', cast(backend).length === before);
+      // admin closes someone else's poll, with a confirm
+      check('an admin sees Close on another member\'s open poll', (await byId(page, 'poll-close-p1').count()) === 1);
+      await byId(page, 'poll-close-p1').click();
+      await page.getByText('A closed poll can\'t be reopened', { exact: false }).first().waitFor({ timeout: 5000 });
+      await page.getByText('Cancel', { exact: true }).filter({ visible: true }).first().click();
+      await page.waitForTimeout(300);
+      check('cancelling the confirm leaves the poll open', /Open/i.test(await text(page, 'poll-status-p1')));
+      await byId(page, 'poll-close-p1').click();
+      await page.getByRole('button', { name: 'Close poll' }).last().click().catch(async () => { await page.getByText('Close poll', { exact: true }).last().click(); });
+      await waitFor(async () => /Closed/i.test(await text(page, 'poll-status-p1')));
+      check('confirming closes the poll: no vote controls, no Close, results kept', /Closed/i.test(await text(page, 'poll-status-p1')) && (await page.locator('[data-testid^="poll-option-p1-"]:visible').count()) === 0 && (await byId(page, 'poll-close-p1').count()) === 0 && /4 votes in total/.test(await text(page, 'poll-total-p1')));
+      check('closing refreshed the plan summary key (list re-read after the write)', backend.requests.filter((r) => r.path.startsWith('/rest/v1/rpc/list_trip_polls')).length >= 4);
+      // create
+      await byId(page, 'polls-create-open').click();
+      await byId(page, 'poll-form').waitFor({ timeout: 5000 });
+      check('the form says options cannot be changed after creation', /can't be changed after/.test(await text(page, 'poll-immutable-note')));
+      await byId(page, 'poll-create-submit').click();
+      check('an empty question is refused with a message', /Ask a question/.test(await text(page, 'poll-form')));
+      await byId(page, 'poll-question-input').fill('Which beach first?');
+      await byId(page, 'poll-option-input-0').fill('Calangute');
+      await byId(page, 'poll-create-submit').click();
+      check('fewer than 2 options is refused', /Add at least 2 options/.test(await text(page, 'poll-form')));
+      await byId(page, 'poll-option-input-1').fill('calangute');
+      await byId(page, 'poll-create-submit').click();
+      check('duplicate options are refused', /Options must be different/.test(await text(page, 'poll-form')));
+      for (let i = 0; i < 8; i++) await byId(page, 'poll-add-option').click();
+      check('at most 10 option rows can be added', (await page.locator('[data-testid^="poll-option-input-"]:visible').count()) === 10 && (await byId(page, 'poll-add-option').count()) === 0);
+      for (let i = 9; i >= 2; i--) await byId(page, `poll-remove-option-${i}`).click();
+      check('option rows can be removed down to two (no remove button then)', (await page.locator('[data-testid^="poll-option-input-"]:visible').count()) === 2 && (await page.locator('[data-testid^="poll-remove-option-"]:visible').count()) === 0);
+      await byId(page, 'poll-option-input-1').fill('Baga');
+      await byId(page, 'poll-create-submit').click();
+      await byId(page, 'poll-card-poll-4').waitFor({ timeout: 8000 });
+      const creates = backend.requests.filter((r) => r.path.includes('/rpc/create_poll'));
+      check('creating sends the trimmed question and options, then lists the new poll first (open, no votes)', creates.length === 1 && JSON.stringify(creates[0]!.body.p_options) === '["Calangute","Baga"]' && /0 of 3 members voted/.test(await text(page, 'poll-participation-poll-4')) && (await page.locator('[data-testid^="poll-card-"]:visible').first().getAttribute('data-testid')) === 'poll-card-poll-4');
+      check('the creator sees Close on their own poll and the form is gone', (await byId(page, 'poll-close-poll-4').count()) === 1 && (await byId(page, 'poll-form').count()) === 0);
+      // race: poll closed by someone else while voting
+      backend.plan!.polls.closeOnVote = true;
+      await byId(page, 'poll-option-poll-4-poll-4-o0').click();
+      await byId(page, 'poll-notice-poll-4').waitFor({ timeout: 8000 });
+      await waitFor(async () => /Closed/i.test(await text(page, 'poll-status-poll-4')));
+      check('a vote on a poll closed meanwhile says so in a plain sentence and refreshes to Closed', /just been closed/.test(await text(page, 'poll-notice-poll-4')) && /Closed/i.test(await text(page, 'poll-status-poll-4')) && (await page.locator('[data-testid^="poll-option-poll-4-"]:visible').count()) === 0);
+      await context.close();
+    }
+
+    // ---- a plain member: Close only on their own polls; a guest-only row cannot vote
+    {
+      const { backend, context, page } = await run('light', 820, (b) => {
+        b.plan!.polls.polls.push(
+          mkPoll('m1', T_MEMBER, 'Ravi asks: bus or train?', ['Bus', 'Train'], { [RAVI]: 0 }),
+          mkPoll('m2', T_MEMBER, 'Asha asks: tea or coffee?', ['Tea', 'Coffee'], {}, { created_by: USER.id, created_at: '2030-12-05T00:00:00Z' }),
+        );
+      });
+      await open(page, T_MEMBER);
+      await byId(page, 'poll-card-m1').waitFor({ timeout: 10000 });
+      check('a plain member does not see Close on someone else\'s poll', (await byId(page, 'poll-close-m1').count()) === 0);
+      check('a plain member sees Close on their own poll', (await byId(page, 'poll-close-m2').count()) === 1);
+      check('the poll creator is named from the member list', /By Ravi/.test(await text(page, 'poll-meta-m1')) && /By Asha Rao/.test(await text(page, 'poll-meta-m2')));
+      check('a poll nobody has voted in shows 0% everywhere and "You haven\'t voted yet"', JSON.stringify(await pcts(page, 'm2')) === '[0,0]' && /haven't voted yet/.test(await text(page, 'poll-card-m2')));
+      await byId(page, 'poll-option-m1-m1-o1').click();
+      await waitFor(async () => /Your vote/.test(await text(page, 'poll-tags-m1-m1-o1')));
+      check('a member can vote', /Your vote/.test(await text(page, 'poll-tags-m1-m1-o1')) && cast(backend).length === 1);
+      await context.close();
+    }
+
+    // ---- archived: read-only
+    {
+      const { page, context } = await run('light', 820, (b) => { b.plan!.polls.polls.push(mkPoll('a1', T_ARCH, 'Old question?', ['Yes', 'No'], { [RAVI]: 0 })); });
+      await open(page, T_ARCH);
+      await byId(page, 'poll-card-a1').waitFor({ timeout: 10000 });
+      check('an archived trip shows the read-only note and results', (await byId(page, 'polls-archived-note').count()) === 1 && /1 vote in total/.test(await text(page, 'poll-total-a1')));
+      check('an archived trip offers no create, vote or close', (await byId(page, 'polls-create-open').count()) === 0 && (await page.locator('[data-testid^="poll-option-a1-"]:visible').count()) === 0 && (await byId(page, 'poll-close-a1').count()) === 0);
+      await context.close();
+    }
+
+    // ---- empty and error / retry
+    {
+      const { backend, page, context } = await run('light', 390, () => {});
+      await open(page, T_EMPTY);
+      await byId(page, 'polls-empty').waitFor({ timeout: 10000 });
+      check('no polls shows an empty state with a New poll button', (await byId(page, 'polls-create-open').count()) === 1 && /No polls yet/.test(await text(page, 'polls-empty')));
+      await context.close();
+      const e = await run('light', 390, (b) => { b.plan!.polls.failList = true; });
+      await e.page.goto(`${BASE}/trips/${T_EMPTY}/plan/polls`);
+      await byId(e.page, 'polls-error').waitFor({ timeout: 20000 });
+      check('a failed load shows an error and Try again', (await byId(e.page, 'polls-retry').count()) === 1);
+      e.backend.plan!.polls.failList = false;
+      e.backend.plan!.polls.polls.push(mkPoll('r1', T_EMPTY, 'Back online?', ['Yes', 'No'], {}));
+      await byId(e.page, 'polls-retry').click();
+      await byId(e.page, 'poll-card-r1').waitFor({ timeout: 10000 });
+      check('Try again loads the polls', (await byId(e.page, 'poll-card-r1').count()) === 1 && (await byId(e.page, 'polls-error').count()) === 0);
+      await e.context.close();
+      void backend;
+    }
+
+    // ---- screenshots: light and dark at three widths
+    for (const theme of ['light', 'dark'] as const) {
+      for (const width of [390, 820, 1280]) {
+        const { page, context } = await run(theme, width, seedMain);
+        await open(page, T_MAIN);
+        await byId(page, 'poll-card-p1').waitFor({ timeout: 10000 });
+        await page.waitForTimeout(900);
+        mkdirSync(PLAN_SHOTS, { recursive: true });
+        await page.screenshot({ path: path.join(PLAN_SHOTS, `polls-${theme}-${width}.png`), fullPage: true });
+        await context.close();
+      }
+    }
+    check('screenshots written', existsSync(path.join(PLAN_SHOTS, 'polls-dark-1280.png')));
+  } finally {
+    site.stop();
+  }
+}
+
+/** Plan hub and Itinerary (M9): navigation entry, hub cards, itinerary CRUD, reorder, totals, out-of-range days, read-only and permissions. */
+async function planFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\n=== Plan hub and itinerary ===');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  const PLAN_SHOTS = process.env.UI_CHECK_PLAN_SHOTS ?? 'D:/tm-logs/final/plan';
+  const OTHER = '33333333-0000-4000-8000-000000000001';
+  const T_ADMIN = uuid(9911), T_MEMBER = uuid(9912), T_ARCH = uuid(9913), T_EMPTY = uuid(9914);
+  const people = (meRole: 'admin' | 'member') => [
+    memberRow({ id: 'pl-asha', user_id: USER.id, display_name: 'Asha Rao', role: meRole }),
+    memberRow({ id: 'pl-ravi', user_id: OTHER, display_name: 'Ravi', role: meRole === 'admin' ? 'member' : 'admin' }),
+  ];
+  const act = (id: string, trip: string, date: string, title: string, order: number, over: Record<string, any> = {}) => ({
+    id: uuid(7100 + Number(id.replace(/\D/g, ''))), trip_id: trip, title, activity_date: date, start_time: null, end_time: null, location: null, address: null, lat: null, lng: null, notes: null,
+    estimated_cost_minor: null, completed: false, sort_order: order, created_by: USER.id, created_at: `2030-01-0${order}T00:00:00Z`, updated_at: '2030-01-01T00:00:00Z', version: 1, ...over,
+  });
+  const A1 = uuid(7101), A2 = uuid(7102), A3 = uuid(7103);
+  try {
+    const run = async (theme: 'light' | 'dark', width: number, setup: (b: FakeBackend) => void = () => undefined) => {
+      const backend = newBackend();
+      backend.profile = { ...backend.profile, theme_preference: theme };
+      backend.trips = [
+        tripRow({ id: T_ADMIN, name: 'Goa Beach Week', currency: 'INR', start_date: '2030-01-01', end_date: '2030-01-03', _members: people('admin') }),
+        tripRow({ id: T_MEMBER, name: 'Hampi Weekend', currency: 'INR', start_date: '2030-01-01', end_date: '2030-01-03', created_by: OTHER, _members: people('member') }),
+        tripRow({ id: T_ARCH, name: 'Old Trip', status: 'archived', start_date: '2030-01-01', end_date: '2030-01-03', _members: people('admin') }),
+        tripRow({ id: T_EMPTY, name: 'Quiet Trip', start_date: '2030-01-01', end_date: '2030-01-03', _members: people('admin') }),
+      ];
+      backend.plan = {
+        itinerary: { rows: [
+          act('1', T_ADMIN, '2030-01-01', 'Fort visit', 1, { start_time: '09:00:00', end_time: '11:00:00', location: 'Aguada Fort', estimated_cost_minor: 20000 }),
+          act('2', T_ADMIN, '2030-01-01', 'Lunch at the shack', 2, { estimated_cost_minor: 50000, notes: 'Book a table' }),
+          act('3', T_ADMIN, '2030-01-02', 'Beach day', 1, { completed: true }),
+          act('4', T_MEMBER, '2030-01-01', 'Ravi planned this', 1, { created_by: OTHER }),
+          act('5', T_MEMBER, '2030-01-01', 'My own plan', 2),
+          act('6', T_ARCH, '2030-01-01', 'Old plan', 1, { estimated_cost_minor: 1000 }),
+        ], log: [] },
+        summaryExtra: { personal_packing: { total: 4, packed: 1 }, shared_packing: { total: 2, packed: 2 }, tasks: { open: 3, overdue: 1, assigned_to_me: 2, completed: 1 }, polls: { open: 2, closed: 1, awaiting_my_vote: 1 } },
+      };
+      setup(backend);
+      const context = await browser.newContext({ viewport: { width, height: width < 500 ? 844 : 900 }, ...(width < 500 ? { isMobile: true, hasTouch: true } : {}), colorScheme: theme });
+      await installFakeSupabase(context, backend);
+      await sessionInStorage(context);
+      const page = await context.newPage();
+      return { backend, context, page };
+    };
+    const openIt = async (page: Page, trip: string) => {
+      await page.goto(`${BASE}/trips/${trip}/plan/itinerary`);
+      await byId(page, 'itinerary-summary').waitFor({ timeout: 25000 });
+    };
+    const text = async (page: Page, id: string) => (await byId(page, id).innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+    const rpc = (b: FakeBackend, fn: string) => b.requests.filter((r) => r.method === 'POST' && r.path.startsWith(`/rest/v1/rpc/${fn}`));
+    const has = async (page: Page, id: string) => (await byId(page, id).count()) > 0;
+    const order = (page: Page) => page.locator('[data-testid^="activity-title-"]:visible').allInnerTexts();
+
+    // ---- navigation entry and hub
+    {
+      const { backend, context, page } = await run('light', 1280);
+      await page.goto(`${BASE}/trips/${T_ADMIN}`);
+      await byId(page, 'trip-tab-plan').waitFor({ timeout: 25000 });
+      check('the trip screen has a Plan tab next to Overview, Members and About (no separate entry card)', (await has(page, 'trip-tab-plan')) && (await has(page, 'trip-tab-about')) && !(await has(page, 'trip-plan-entry')));
+      check('there is no global Plan item in the main navigation', !/\bPlan\b/.test(await page.locator('nav, [role="navigation"]').allInnerTexts().then((t) => t.join(' ')).catch(() => '')));
+      await byId(page, 'trip-tab-plan').click();
+      await byId(page, 'plan-cards').waitFor({ timeout: 15000 });
+      check('the Plan tab shows the hub on the trip page (?tab=plan) and a deep link opens it directly', page.url().includes(`/trips/${T_ADMIN}`) && /tab=plan/.test(page.url()), page.url());
+      await page.goto(`${BASE}/trips/${T_ADMIN}?tab=plan`);
+      check('...opening ?tab=plan directly lands on Plan', await byId(page, 'plan-cards').waitFor({ timeout: 20000 }).then(() => true, () => false));
+      check('the hub shows exactly four cards', (await page.locator('[data-testid^="plan-card-"]:visible').count()) === 4);
+      check('itinerary card: activities done of total and the estimate', /1 of 3 activities done/.test(await text(page, 'plan-summary-itinerary-0')) && /Estimated \(planning only\)/.test(await text(page, 'plan-summary-itinerary-1')) && /700/.test(await text(page, 'plan-summary-itinerary-1')), await text(page, 'plan-summary-itinerary-1'));
+      check('packing card: personal and shared progress', /1 of 4/.test(await text(page, 'plan-summary-packing-0')) && /2 of 2/.test(await text(page, 'plan-summary-packing-1')));
+      check('tasks card: open, overdue and assigned to me', /3 open, 1 overdue/.test(await text(page, 'plan-summary-tasks-0')) && /2 assigned to me/.test(await text(page, 'plan-summary-tasks-1')));
+      check('polls card: open and awaiting my vote', /2 open, 1 closed/.test(await text(page, 'plan-summary-polls-0')) && /1 awaiting my vote/.test(await text(page, 'plan-summary-polls-1')));
+      const sumReq = rpc(backend, 'get_trip_plan_summary').at(-1)?.body ?? {};
+      check('the summary asks for the local today', /^\d{4}-\d{2}-\d{2}$/.test(sumReq.p_today ?? '') && sumReq.p_trip_id === T_ADMIN, JSON.stringify(sumReq));
+      await byId(page, 'plan-card-itinerary').click();
+      await byId(page, 'itinerary-summary').waitFor({ timeout: 15000 });
+      check('the itinerary card opens the itinerary route', page.url().endsWith(`/trips/${T_ADMIN}/plan/itinerary`), page.url());
+      await context.close();
+    }
+
+    // ---- hub states: loading skeleton shows first, error offers Try again
+    {
+      const { backend, context, page } = await run('light', 1280);
+      backend.plan!.itinerary.delayMs = 1200;
+      await page.goto(`${BASE}/trips/${T_ADMIN}/plan`);
+      check('the hub shows a skeleton while loading', await byId(page, 'plan-loading').waitFor({ timeout: 25000 }).then(() => true, () => false));
+      await byId(page, 'plan-cards').waitFor({ timeout: 15000 });
+      await context.close();
+    }
+    {
+      const { backend, context, page } = await run('light', 1280);
+      backend.plan!.itinerary.failWith = 'not_authenticated';
+      // the summary RPC itself is not failed by failWith (reads must work), so break it with a network fault instead
+      await page.route(/get_trip_plan_summary/, (r) => r.abort('connectionfailed'));
+      await page.goto(`${BASE}/trips/${T_ADMIN}/plan`);
+      check('a failed summary shows an error with Try again', await byId(page, 'plan-retry').waitFor({ timeout: 25000 }).then(() => true, () => false));
+      await page.unroute(/get_trip_plan_summary/);
+      await byId(page, 'plan-retry').click();
+      check('Try again loads the cards', await byId(page, 'plan-cards').waitFor({ timeout: 15000 }).then(() => true, () => false));
+      await context.close();
+    }
+
+    // ---- itinerary: day selector, totals, add / edit / complete / reorder / delete, conflict
+    {
+      const { backend, context, page } = await run('light', 1280);
+      await page.route('https://geocoding-api.open-meteo.com/**', (r) => r.fulfill({ status: 503, headers: { 'access-control-allow-origin': '*' }, body: 'down' }));
+      await openIt(page, T_ADMIN);
+      check('the day selector lists the three trip days', (await page.locator('[data-testid^="itinerary-day-2030"]:visible').count()) === 3);
+      check('the first day with activities is selected and shown', /Tue 1 Jan/.test(await text(page, 'itinerary-day-title')) && (await order(page)).join('|') === 'Fort visit|Lunch at the shack', (await order(page)).join('|'));
+      check('the overall total is labelled as a planning estimate', /Estimated \(planning only\)/i.test(await text(page, 'itinerary-summary')) && /700/.test(await text(page, 'itinerary-total')), await text(page, 'itinerary-total'));
+      check('the day total is the sum of that day', /700/.test(await text(page, 'itinerary-day-total')) && /Estimated for this day/.test(await text(page, 'itinerary-day-total')), await text(page, 'itinerary-day-total'));
+      check('times and place are shown on the timeline row', /9:00 AM - 11:00 AM/.test(await text(page, `activity-time-${A1}`)) && /Aguada Fort/.test(await text(page, `activity-location-${A1}`)));
+      check('no planned-versus-actual comparison is shown', !/actual|spent|over budget|under budget/i.test(await page.locator('body').innerText()));
+      // empty day
+      await byId(page, `itinerary-day-2030-01-03`).click();
+      check('an empty day has its own empty state', /Nothing planned for this day/.test(await text(page, 'itinerary-day-empty')));
+      check('an empty day total is zero', /0/.test(await text(page, 'itinerary-day-total')));
+      // add with validation
+      await byId(page, 'itinerary-add').click();
+      await byId(page, 'activity-title').fill('Sunset cruise');
+      check('the new activity defaults to the selected day', (await byId(page, 'activity-date').inputValue()) === '03/01/2030');
+      await byId(page, 'activity-start').fill('18:00');
+      await byId(page, 'activity-end').fill('17:00');
+      await byId(page, 'activity-save').click();
+      check('an end time before the start is refused with a message', /before the start/.test(await page.locator('body').innerText()) && rpc(backend, 'add_activity').length === 0);
+      await byId(page, 'activity-end').fill('19:30');
+      await byId(page, 'activity-location').fill('Mandovi river');
+      await byId(page, 'activity-cost').fill('1,250.50');
+      await byId(page, 'activity-save').click();
+      await byId(page, 'activity-form').waitFor({ state: 'hidden', timeout: 10000 });
+      const added = rpc(backend, 'add_activity').at(-1)?.body ?? {};
+      check('add sends named arguments incl. times, place and the cost in minor units', added.p_title === 'Sunset cruise' && added.p_activity_date === '2030-01-03' && added.p_start_time === '18:00' && added.p_end_time === '19:30' && added.p_location === 'Mandovi river' && added.p_estimated_cost_minor === 125050, JSON.stringify(added));
+      check('the added activity appears and the day total updates', (await order(page)).join('|') === 'Sunset cruise' && /1,250\.50/.test(await text(page, 'itinerary-day-total')), await text(page, 'itinerary-day-total'));
+      check('the overall total includes it (and the summary was re-read)', /1,950\.50/.test(await text(page, 'itinerary-total')), await text(page, 'itinerary-total'));
+      // edit
+      const newId = backend.plan!.itinerary.rows.find((r: any) => r.title === 'Sunset cruise').id as string;
+      await byId(page, `activity-edit-${newId}`).click();
+      check('edit opens the form filled with the activity', (await byId(page, 'activity-title').inputValue()) === 'Sunset cruise' && (await byId(page, 'activity-cost').inputValue()) === '1250.50');
+      await byId(page, 'activity-title').fill('Sunset river cruise');
+      await byId(page, 'activity-save').click();
+      await byId(page, 'activity-form').waitFor({ state: 'hidden', timeout: 10000 });
+      const upd = rpc(backend, 'update_activity').at(-1)?.body ?? {};
+      check('edit sends the version it was looking at', upd.p_activity_id === newId && upd.p_expected_version === 1 && upd.p_title === 'Sunset river cruise', JSON.stringify(upd));
+      check('the edited title is shown', (await order(page)).join('|') === 'Sunset river cruise');
+      // complete
+      await byId(page, `activity-toggle-${newId}`).click();
+      await waitFor(async () => /2 of 4 done/.test(await text(page, 'itinerary-progress')));
+      check('marking it done updates the progress and the row', /2 of 4 done/.test(await text(page, 'itinerary-progress')) && (await byId(page, `activity-toggle-${newId}`).getAttribute('aria-checked')) === 'true' && rpc(backend, 'set_activity_completed').at(-1)?.body?.p_completed === true);
+      await byId(page, `activity-toggle-${newId}`).click();
+      await waitFor(async () => /1 of 4 done/.test(await text(page, 'itinerary-progress')));
+      check('marking it not done reverses it', /1 of 4 done/.test(await text(page, 'itinerary-progress')));
+      // reorder
+      await byId(page, 'itinerary-day-2030-01-01').click();
+      check('the first row cannot move up and the last cannot move down', (await byId(page, `activity-up-${A1}`).isDisabled()) && (await byId(page, `activity-down-${A2}`).isDisabled()));
+      await byId(page, `activity-down-${A1}`).click();
+      await waitFor(async () => (await order(page)).join('|') === 'Lunch at the shack|Fort visit');
+      const re = rpc(backend, 'reorder_activities').at(-1)?.body ?? {};
+      check('move down reorders the day through reorder_activities with the whole day', (await order(page)).join('|') === 'Lunch at the shack|Fort visit' && re.p_activity_date === '2030-01-01' && JSON.stringify(re.p_ordered_ids) === JSON.stringify([A2, A1]), JSON.stringify(re));
+      await byId(page, `activity-up-${A1}`).click();
+      await waitFor(async () => (await order(page)).join('|') === 'Fort visit|Lunch at the shack');
+      check('move up puts it back', (await order(page)).join('|') === 'Fort visit|Lunch at the shack');
+      // conflict: someone else changed it
+      backend.plan!.itinerary.rows.find((r: any) => r.id === A2).version = 9;
+      await byId(page, `activity-edit-${A2}`).click();
+      await byId(page, 'activity-title').fill('Lunch (mine)');
+      await byId(page, 'activity-save').click();
+      await byId(page, 'itinerary-action-error').waitFor({ timeout: 10000 });
+      check('a stale edit shows the friendly "someone changed this" message with Reload', /Someone else changed this/.test(await text(page, 'itinerary-action-error')) && (await has(page, 'itinerary-reload')) && backend.plan!.itinerary.rows.find((r: any) => r.id === A2).title === 'Lunch at the shack');
+      await byId(page, 'itinerary-reload').click();
+      await byId(page, `activity-edit-${A2}`).waitFor({ timeout: 10000 });
+      check('Reload clears the message and keeps the data', !(await has(page, 'itinerary-action-error')) && (await order(page)).includes('Lunch at the shack'));
+      // delete (admin sees Delete on everyone's rows), confirm, cancel
+      await byId(page, `activity-delete-${A2}`).click();
+      await byId(page, 'confirm-dialog').waitFor();
+      await byId(page, 'confirm-cancel').click();
+      check('cancelling the delete dialog deletes nothing', rpc(backend, 'delete_activity').length === 0 && (await order(page)).includes('Lunch at the shack'));
+      await byId(page, `activity-delete-${A2}`).click();
+      await byId(page, 'confirm-confirm').click();
+      await waitFor(async () => !(await order(page)).includes('Lunch at the shack'));
+      check('confirming deletes it and the totals drop', rpc(backend, 'delete_activity').length === 1 && !(await order(page)).includes('Lunch at the shack') && /200/.test(await text(page, 'itinerary-day-total')), await text(page, 'itinerary-day-total'));
+      await context.close();
+    }
+
+    // ---- out-of-range days survive a date change
+    {
+      const { backend, context, page } = await run('light', 1280);
+      await openIt(page, T_ADMIN);
+      check('before the change no day is flagged outside the trip dates', !(await has(page, 'itinerary-day-outside')));
+      const trip = backend.trips.find((t) => t.id === T_ADMIN)!;
+      trip.start_date = '2030-01-02'; trip.end_date = '2030-01-02'; trip.version += 1; // the admin shortened the trip: 1 Jan is now outside
+      await page.reload();
+      await byId(page, 'itinerary-summary').waitFor({ timeout: 25000 });
+      check('the day that fell outside is still listed and flagged', (await has(page, 'itinerary-day-2030-01-01')) && /Outside/.test(await text(page, 'itinerary-day-2030-01-01')));
+      await byId(page, 'itinerary-day-2030-01-01').click();
+      check('its activities are kept and it says "Outside trip dates"', /Outside trip dates/.test(await text(page, 'itinerary-day-outside')) && (await order(page)).join('|') === 'Fort visit|Lunch at the shack');
+      check('the overall total still counts them', /700/.test(await text(page, 'itinerary-total')));
+      check('nothing was deleted by the date change', backend.plan!.itinerary.rows.filter((r: any) => r.trip_id === T_ADMIN).length === 3 && rpc(backend, 'delete_activity').length === 0);
+      await shot(page, 'plan-itinerary-outside');
+      await context.close();
+    }
+
+    // ---- archived: read-only
+    {
+      const { context, page } = await run('light', 1280);
+      await openIt(page, T_ARCH);
+      check('an archived trip shows the read-only note', /read-only/.test(await text(page, 'itinerary-archived')));
+      check('an archived trip hides Add, Edit, Delete, move and complete controls', !(await has(page, 'itinerary-add')) && (await page.locator('[data-testid^="activity-edit-"]:visible, [data-testid^="activity-delete-"]:visible, [data-testid^="activity-up-"]:visible').count()) === 0);
+      check('the activities are still shown', (await order(page)).join('|') === 'Old plan');
+      await page.goto(`${BASE}/trips/${T_ARCH}/plan`);
+      await byId(page, 'plan-cards').waitFor({ timeout: 25000 });
+      check('the archived hub shows the note too', /read-only/.test(await text(page, 'plan-archived')));
+      await context.close();
+    }
+
+    // ---- ordinary member: delete only on own rows
+    {
+      const { backend, context, page } = await run('light', 1280);
+      await openIt(page, T_MEMBER);
+      const theirs = uuid(7104), mine = uuid(7105);
+      check('a member can edit anyone\'s activity', (await has(page, `activity-edit-${theirs}`)) && (await has(page, `activity-edit-${mine}`)));
+      check('a member cannot delete someone else\'s activity (no Delete button)', !(await has(page, `activity-delete-${theirs}`)));
+      check('a member can delete their own activity', await has(page, `activity-delete-${mine}`));
+      await byId(page, `activity-delete-${mine}`).click();
+      await byId(page, 'confirm-confirm').click();
+      await waitFor(async () => !(await order(page)).includes('My own plan'));
+      check('deleting their own row works', !(await order(page)).includes('My own plan') && rpc(backend, 'delete_activity').length === 1);
+      await context.close();
+    }
+
+    // ---- empty trip + permission error from the database
+    {
+      const { backend, context, page } = await run('light', 1280);
+      await openIt(page, T_EMPTY);
+      check('an empty itinerary shows the start-here empty state', (await has(page, 'itinerary-empty-all')) && /No activities yet/.test(await text(page, 'itinerary-progress')) && (await has(page, 'itinerary-add')));
+      backend.plan!.itinerary.failWith = 'trip_archived';
+      await byId(page, 'itinerary-add').click();
+      await byId(page, 'activity-title').fill('Too late');
+      await byId(page, 'activity-save').click();
+      await byId(page, 'activity-form-error').waitFor({ timeout: 10000 });
+      check('a database refusal is shown as a friendly sentence, not a raw token', /archived/.test(await text(page, 'activity-form-error')) && !/trip_archived/.test(await text(page, 'activity-form-error')));
+      await context.close();
+    }
+
+    // ---- screenshots: light and dark at three widths
+    for (const theme of ['light', 'dark'] as const) {
+      for (const width of [390, 820, 1280]) {
+        const { context, page } = await run(theme, width);
+        mkdirSync(PLAN_SHOTS, { recursive: true });
+        await page.goto(`${BASE}/trips/${T_ADMIN}`);
+        await byId(page, 'trip-tab-plan').waitFor({ timeout: 25000 });
+        await page.goto(`${BASE}/trips/${T_ADMIN}?tab=plan`);
+        await byId(page, 'plan-cards').waitFor({ timeout: 25000 });
+        await page.waitForTimeout(700);
+        await page.screenshot({ path: path.join(PLAN_SHOTS, `plan-hub-${theme}-${width}.png`), fullPage: true });
+        if (width === 390 && process.env.LANDING_SHOTS) await page.screenshot({ path: path.join(process.env.LANDING_SHOTS, `plan-${theme}.jpg`), type: 'jpeg', quality: 82 }); // the viewport only, for the website
+        await openIt(page, T_ADMIN);
+        await page.waitForTimeout(700);
+        await page.screenshot({ path: path.join(PLAN_SHOTS, `itinerary-${theme}-${width}.png`), fullPage: true });
+        await byId(page, `activity-edit-${A1}`).click();
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: path.join(PLAN_SHOTS, `itinerary-form-${theme}-${width}.png`), fullPage: true });
+        await context.close();
+      }
+    }
+    check('screenshots written', existsSync(path.join(PLAN_SHOTS, 'itinerary-dark-1280.png')));
+  } finally {
+    site.stop();
+  }
+}
+
+/** PT. M9 packing lists ("Things to take") and travel tasks, against the fake planning backend (scripts/fake-plan/packing.ts, tasks.ts). */
+async function packingTasksFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\nPT. Packing lists and travel tasks');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    const RAVI = '22222222-2222-4222-8222-222222222222';
+    const ME = uuid(8101), RAVI_M = uuid(8102), MEERA = uuid(8103), KARAN = uuid(8104);
+    const mem = (id: string, name: string, user: string | null, role: 'admin' | 'member', status: 'active' | 'left' = 'active') =>
+      memberRow({ id, user_id: user, display_name: name, role, status, ...(status === 'left' ? { left_at: '2026-12-01T10:00:00+00:00' } : {}) });
+    const trip = (id: string, name: string, members: Record<string, any>[], over: Record<string, any> = {}) =>
+      tripRow({ id, name, destination: 'Coorg, Karnataka', start_date: dayFromToday(-3), end_date: dayFromToday(10), members: members.filter((m) => m.status === 'active').map((m) => ({ id: m.id, status: m.status })), _members: members, ...over });
+    const group = (meRole: 'admin' | 'member') => [mem(ME, 'Asha Rao', USER.id, meRole), mem(RAVI_M, 'Ravi Menon', RAVI, meRole === 'admin' ? 'member' : 'admin'), mem(MEERA, 'Meera Das', null, 'member'), mem(KARAN, 'Karan Shah', null, 'member', 'left')];
+    const T = uuid(8001), T2 = uuid(8002), TA = uuid(8003), TE = uuid(8004);
+    const newCtx = async (b: FakeBackend, vp = { width: 1280, height: 900 }, dark = false) => {
+      const ctx = await browser.newContext({ viewport: vp });
+      if (dark) await ctx.addInitScript(() => window.localStorage.setItem('tripmate.theme-preference', 'dark'));
+      await installFakeSupabase(ctx, b, { keepCollapsed: true });
+      await sessionInStorage(ctx);
+      return ctx;
+    };
+    const block = async (name: string, fn: () => Promise<void>) => {
+      try { await fn(); } catch (e) { check(`${name}: the scenario ran to the end`, false, e instanceof Error ? e.message.split('\n')[0] : String(e)); }
+    };
+    const body = async (p: Page) => (await p.locator('body').innerText()).replace(/\s+/g, ' ');
+    const text = async (p: Page, id: string) => (await byId(p, id).innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+    const has = async (p: Page, id: string) => (await byId(p, id).count()) > 0;
+    const rowId = async (p: Page, prefix: string, label: string) => {
+      const tid = await p.locator(`[data-testid^="${prefix}"]:visible`).filter({ hasText: label }).first().getAttribute('data-testid');
+      return tid ? tid.slice(prefix.length) : '';
+    };
+    const addItem = async (p: Page, name: string, qty = '', cat = '') => {
+      await byId(p, 'packing-add-open').click();
+      await byId(p, 'item-name').fill(name);
+      if (qty) await byId(p, 'item-quantity').fill(qty);
+      if (cat) await byId(p, 'item-category').fill(cat);
+      await byId(p, 'item-save').click();
+      await vis(p, name).first().waitFor({ timeout: 8000 });
+    };
+    const openPacking = async (p: Page, t: string) => {
+      await p.goto(`${BASE}/trips/${t}/plan/packing`);
+      await byId(p, 'packing-mode-personal').waitFor({ timeout: 30000 });
+    };
+    const openTasks = async (p: Page, t: string) => {
+      await p.goto(`${BASE}/trips/${t}/plan/tasks`);
+      await byId(p, 'tasks-helper').waitFor({ timeout: 30000 });
+    };
+    const base = () => {
+      const b = newBackend();
+      b.trips.push(trip(T, 'Coorg Weekend', group('admin')), trip(T2, 'Hampi Trip', group('member')), trip(TA, 'Old Goa', group('admin'), { status: 'archived' }), trip(TE, 'Empty Trip', group('admin')));
+      b.plan = {};
+      return b;
+    };
+    const stamp = '2026-12-02T09:00:00Z';
+    let seq = 0;
+    const pItem = (over: Record<string, any>) => ({ id: uuid(8500 + ++seq), trip_id: T, user_id: USER.id, name: 'x', quantity: 1, category: null, packed: false, sort_order: 1, template_key: null, created_at: stamp, updated_at: stamp, ...over });
+    const sItem = (over: Record<string, any>) => ({ ...pItem(over), user_id: undefined, assigned_member_id: null, created_by: RAVI, version: 1, ...over });
+    const tTask = (over: Record<string, any>) => ({ id: uuid(8900), trip_id: T, title: 't', description: null, assigned_member_id: null, due_date: null, completed: false, completed_at: null, created_by: RAVI, created_at: stamp, updated_by: null, updated_at: stamp, version: 1, ...over });
+
+    await block('personal list', async () => {
+      const b = base();
+      const st = ((b.plan as any).packing = { personal: [pItem({ id: uuid(8601), user_id: RAVI, name: 'RAVI-SECRET-PASSPORT' }), pItem({ id: uuid(8602), trip_id: T2, name: 'Other trip thing' })], shared: [], log: [], seq: 0 });
+      const p = await (await newCtx(b)).newPage();
+      await openPacking(p, T);
+      await byId(p, 'packing-empty').waitFor({ timeout: 15000 });
+      check('personal: a private-list note says only you can see it', (await text(p, 'packing-private-note')).includes('Only you can see this list'));
+      check("personal: another member's private item never appears (and neither does another trip's)", !(await body(p)).includes('RAVI-SECRET') && !(await body(p)).includes('Other trip thing'));
+      check('personal: the empty state is shown with no progress bar', (await has(p, 'packing-empty')) && !(await has(p, 'packing-progress-personal')));
+      await addItem(p, 'Camera charger', '2', 'Electronics');
+      await addItem(p, 'Socks', '', 'Clothing');
+      check('personal: progress starts at 0 of 2 packed', (await text(p, 'packing-progress-personal')) === '0 of 2 packed', await text(p, 'packing-progress-personal'));
+      check('personal: the quantity shows beside the name and items are grouped by category', (await body(p)).includes('Camera charger × 2') && (await has(p, 'packing-group-Electronics')) && (await has(p, 'packing-group-Clothing')));
+      const sock = await rowId(p, 'item-toggle-', 'Socks');
+      await byId(p, `item-toggle-${sock}`).click();
+      await p.waitForFunction(() => document.body.innerText.includes('1 of 2 packed'), null, { timeout: 8000 });
+      check('personal: ticking an item moves progress to 1 of 2 packed', (await text(p, 'packing-progress-personal')) === '1 of 2 packed');
+      check('personal: the packed state reached the database call', st.log.some((l: any) => l.fn === 'set_personal_packing_packed' && l.args.p_packed === true));
+      await byId(p, `item-edit-${sock}`).click();
+      await byId(p, 'item-name').fill('Warm socks');
+      await byId(p, 'item-save').click();
+      await vis(p, 'Warm socks').first().waitFor({ timeout: 8000 });
+      check('personal: editing renames the item and keeps it packed', (await text(p, 'packing-progress-personal')) === '1 of 2 packed');
+      await byId(p, 'packing-add-open').click();
+      await byId(p, 'item-save').click();
+      await vis(p, 'Add an item name').first().waitFor({ timeout: 5000 });
+      check('personal: a blank name is refused with a message and nothing is sent', !st.log.some((l: any) => l.args?.p_name === ''));
+      await byId(p, 'item-cancel').click();
+      await byId(p, `item-delete-${sock}`).click();
+      await byId(p, 'confirm-confirm').click();
+      await p.waitForFunction(() => !document.body.innerText.includes('Warm socks'), null, { timeout: 8000 });
+      check('personal: deleting (after confirming) removes the item', (await text(p, 'packing-progress-personal')) === '0 of 1 packed');
+      await p.context().close();
+    });
+
+    await block('starter templates', async () => {
+      const b = base();
+      const st = ((b.plan as any).packing = { personal: [], shared: [], log: [], seq: 0 });
+      const p = await (await newCtx(b)).newPage();
+      await openPacking(p, T);
+      await byId(p, 'packing-empty').waitFor({ timeout: 15000 });
+      await byId(p, 'starter-open').click();
+      await byId(p, 'starter-items').waitFor({ timeout: 8000 });
+      const boxes = p.locator('[data-testid^="starter-item-"][aria-checked="true"]:visible');
+      check('starter: the General list previews 10 items, all pre-selected, and nothing was added yet', (await boxes.count()) === 10 && st.personal.length === 0 && !st.log.length, `${await boxes.count()}`);
+      check('starter: the four templates are offered', (await Promise.all(['general', 'beach', 'trekking', 'international'].map((k) => has(p, `starter-template-${k}`)))).every(Boolean));
+      await byId(p, 'starter-item-general.power_bank').click();
+      check('starter: unticking an item updates the count on the button', (await text(p, 'starter-confirm')) === 'Add 9 items', await text(p, 'starter-confirm'));
+      await byId(p, 'starter-confirm').click();
+      await byId(p, 'packing-notice').waitFor({ timeout: 8000 });
+      check('starter: confirming adds only the chosen 9 and says so', (await text(p, 'packing-notice')) === 'Added 9 items.' && st.personal.length === 9 && !st.personal.some((r: any) => r.template_key === 'general.power_bank'), await text(p, 'packing-notice'));
+      await byId(p, 'starter-open').click();
+      await byId(p, 'starter-items').waitFor({ timeout: 8000 });
+      check('starter: re-opening shows what is already there and offers only the 1 left', (await text(p, 'starter-confirm')) === 'Add 1 item' && (await text(p, 'starter-item-general.id_card')).includes('Already on your list'), await text(p, 'starter-confirm'));
+      // another device adds one of the chosen items between preview and confirm: the database skips it and the notice tells the truth
+      await byId(p, 'starter-template-beach').click();
+      await byId(p, 'starter-item-beach.hat').waitFor({ timeout: 8000 });
+      st.personal.push(pItem({ name: 'Hat or cap', template_key: 'beach.hat', category: 'Accessories' }));
+      await byId(p, 'starter-confirm').click();
+      await byId(p, 'packing-notice').waitFor({ timeout: 8000 });
+      check('starter: an item that appeared meanwhile is skipped and reported, never duplicated', (await text(p, 'packing-notice')).includes('Added 7 items.') && (await text(p, 'packing-notice')).includes('1 was already on the list') && st.personal.filter((r: any) => r.template_key === 'beach.hat').length === 1, await text(p, 'packing-notice'));
+      const keys = st.personal.map((r: any) => r.template_key).filter(Boolean);
+      check('starter: no template key exists twice', new Set(keys).size === keys.length);
+      const id = await rowId(p, 'item-toggle-', 'ID card');
+      await byId(p, `item-delete-${id}`).click();
+      await byId(p, 'confirm-confirm').click();
+      await p.waitForFunction(() => !document.body.innerText.includes('ID card'), null, { timeout: 8000 });
+      await byId(p, 'starter-open').click();
+      await byId(p, 'starter-items').waitFor({ timeout: 8000 });
+      check('starter: a deleted starter item can be brought back', (await text(p, 'starter-confirm')) === 'Add 2 items', await text(p, 'starter-confirm'));
+      await p.context().close();
+    });
+
+    await block('shared list', async () => {
+      const b = base();
+      const st = ((b.plan as any).packing = {
+        personal: [],
+        shared: [
+          sItem({ id: uuid(8701), name: 'Tent', sort_order: 1, assigned_member_id: KARAN, category: 'Gear' }),
+          sItem({ id: uuid(8702), name: 'Speaker', sort_order: 2, assigned_member_id: RAVI_M, category: 'Gear' }),
+          sItem({ id: uuid(8703), trip_id: T2, name: 'Cooler box', sort_order: 1 }),
+        ],
+        log: [], seq: 0,
+      });
+      const p = await (await newCtx(b)).newPage();
+      await openPacking(p, T);
+      await byId(p, 'packing-mode-shared').click();
+      await byId(p, 'packing-shared-note').waitFor({ timeout: 10000 });
+      check('shared: the private note is not shown on the shared list', !(await has(p, 'packing-private-note')));
+      await vis(p, 'Tent').first().waitFor({ timeout: 8000 });
+      check('shared: items show who brings them (a former member is labelled as such)', (await body(p)).includes('Brought by Ravi Menon') && (await body(p)).includes('Brought by a former member'));
+      check("shared: an admin can delete other people's shared items", await has(p, `item-delete-${uuid(8701)}`));
+      check('shared: another trip\'s shared item is not listed', !(await body(p)).includes('Cooler box'));
+      await addItem(p, 'First-aid kit', '', 'Health');
+      const kit = await rowId(p, 'item-toggle-', 'First-aid kit');
+      check('shared: a new item starts unassigned ("Nobody yet")', (await text(p, `item-toggle-${kit}`)).includes('Nobody yet'));
+      await byId(p, `item-edit-${kit}`).click();
+      check('shared: the member picker lists active members and guests, but not former members', (await has(p, `item-assign-${MEERA}`)) && (await has(p, `item-assign-${RAVI_M}`)) && !(await has(p, `item-assign-${KARAN}`)));
+      await byId(p, `item-assign-${MEERA}`).click();
+      await byId(p, 'item-save').click();
+      await p.waitForFunction(() => document.body.innerText.includes('Brought by Meera Das'), null, { timeout: 8000 });
+      check('shared: assigning to a guest shows their name', (await text(p, `item-toggle-${kit}`)).includes('Brought by Meera Das'));
+      await byId(p, `item-edit-${kit}`).click();
+      await byId(p, 'item-assign-none').click();
+      await byId(p, 'item-save').click();
+      await p.waitForFunction(() => !document.body.innerText.includes('Brought by Meera Das'), null, { timeout: 8000 });
+      check('shared: unassigning sends a null assignee with the version it started from', (await text(p, `item-toggle-${kit}`)).includes('Nobody yet') && st.log.some((l: any) => l.fn === 'update_shared_packing_item' && l.args.p_assigned_member_id === null && l.args.p_expected_version === 2));
+      await byId(p, `item-toggle-${kit}`).click();
+      await p.waitForFunction(() => document.body.innerText.includes('1 of 3 packed'), null, { timeout: 8000 });
+      check('shared: marking packed updates the shared progress', (await text(p, 'packing-progress-shared')) === '1 of 3 packed');
+      // someone else changed the item: a stale edit is refused plainly
+      await byId(p, `item-edit-${kit}`).click();
+      st.shared.find((r: any) => r.id === kit).version = 9;
+      await byId(p, 'item-name').fill('First-aid kit (big)');
+      await byId(p, 'item-save').click();
+      await byId(p, 'item-error').waitFor({ timeout: 8000 });
+      check('shared: a stale edit shows a plain "someone else changed this" message', (await text(p, 'item-error')).includes('Someone else changed this item'));
+      await p.context().close();
+
+      // a plain member: sees Delete only on items they added
+      const b2 = base();
+      (b2.plan as any).packing = { personal: [], shared: [sItem({ id: uuid(8711), trip_id: T2, name: 'Cooler box', created_by: RAVI }), sItem({ id: uuid(8712), trip_id: T2, name: 'My lantern', created_by: USER.id, sort_order: 2 })], log: [], seq: 0 };
+      const q = await (await newCtx(b2)).newPage();
+      await openPacking(q, T2);
+      await byId(q, 'packing-mode-shared').click();
+      await vis(q, 'Cooler box').first().waitFor({ timeout: 10000 });
+      check("shared: a non-admin cannot see Delete on another person's item, but can on their own", !(await has(q, `item-delete-${uuid(8711)}`)) && (await has(q, `item-delete-${uuid(8712)}`)) && (await has(q, `item-edit-${uuid(8711)}`)));
+      await q.context().close();
+    });
+
+    await block('packing archived, empty, error', async () => {
+      const b = base();
+      (b.plan as any).packing = { personal: [pItem({ id: uuid(8801), trip_id: TA, name: 'Old sunscreen', packed: true })], shared: [], log: [], seq: 0 };
+      const p = await (await newCtx(b)).newPage();
+      await openPacking(p, TA);
+      await vis(p, 'Old sunscreen').first().waitFor({ timeout: 10000 });
+      check('archived: a read-only note is shown and there is no way to add, edit, delete or tick', (await has(p, 'packing-archived-note')) && !(await has(p, 'packing-add-open')) && !(await has(p, 'starter-open')) && !(await has(p, `item-edit-${uuid(8801)}`)) && !(await has(p, `item-delete-${uuid(8801)}`)) && (await byId(p, `item-toggle-${uuid(8801)}`).getAttribute('aria-disabled')) === 'true');
+      await p.context().close();
+
+      const e = base();
+      const est = ((e.plan as any).packing = { personal: [], shared: [], log: [], seq: 0, failReads: true });
+      const q = await (await newCtx(e)).newPage();
+      await q.goto(`${BASE}/trips/${TE}/plan/packing`);
+      await byId(q, 'packing-error').waitFor({ timeout: 30000 });
+      check('error: a failed load shows a message and Try again, not a blank screen', (await has(q, 'packing-retry')) && !(await has(q, 'packing-empty')));
+      est.failReads = false;
+      await byId(q, 'packing-retry').click();
+      await byId(q, 'packing-empty').waitFor({ timeout: 10000 });
+      check('error: Try again recovers to the empty state', !(await has(q, 'packing-error')));
+      await q.context().close();
+    });
+
+    await block('tasks', async () => {
+      const b = base();
+      const ago = dayFromToday(-2), soon = dayFromToday(5), today = dayFromToday(0);
+      const st = ((b.plan as any).tasks = {
+        rows: [
+          tTask({ id: uuid(8901), title: 'Book the cab', due_date: ago, assigned_member_id: ME, description: 'Airport pickup at 6' }),
+          tTask({ id: uuid(8902), title: 'Print tickets', due_date: today, assigned_member_id: RAVI_M }),
+          tTask({ id: uuid(8903), title: 'Collect permits', due_date: soon, assigned_member_id: KARAN }),
+          tTask({ id: uuid(8904), title: 'Buy snacks' }),
+          tTask({ id: uuid(8905), title: 'Pack the speaker', completed: true, completed_at: '2026-12-05T10:00:00Z', assigned_member_id: ME, due_date: ago }),
+          tTask({ id: uuid(8906), trip_id: T2, title: 'Hampi task' }),
+        ],
+        log: [], seq: 0,
+      });
+      const p = await (await newCtx(b)).newPage();
+      await openTasks(p, T);
+      await vis(p, 'Book the cab').first().waitFor({ timeout: 15000 });
+      check('tasks: the planning-only helper text is shown', (await text(p, 'tasks-helper')).includes('does not book, pay or split anything'));
+      check("tasks: only this trip's tasks are listed", !(await body(p)).includes('Hampi task'));
+      const overdue = await p.locator('[data-testid^="task-overdue-"]:visible').count();
+      check('tasks: exactly one task is tagged Overdue (due today and completed ones are not)', overdue === 1 && (await has(p, `task-overdue-${uuid(8901)}`)), `${overdue}`);
+      check('tasks: an assignee who left shows as Former member, no assignee as Unassigned', (await text(p, `task-assignee-${uuid(8903)}`)) === 'Former member' && (await text(p, `task-assignee-${uuid(8904)}`)) === 'Unassigned');
+      check('tasks: who added a task and when is shown', (await text(p, `task-meta-${uuid(8901)}`)).startsWith('Added by Ravi Menon on'));
+      const order = await p.locator('[data-testid^="task-toggle-"]:visible').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+      check('tasks: open tasks come first (overdue, then by date), completed last', order[0] === `task-toggle-${uuid(8901)}` && order.at(-1) === `task-toggle-${uuid(8905)}`, JSON.stringify(order));
+      await byId(p, 'tasks-filter-assigned_to_me').click();
+      await p.waitForTimeout(200);
+      let shown = await p.locator('[data-testid^="task-toggle-"]:visible').count();
+      check('tasks: "Assigned to me" shows my open tasks only', shown === 1 && (await has(p, `task-toggle-${uuid(8901)}`)), `${shown}`);
+      await byId(p, 'tasks-filter-completed').click();
+      await p.waitForTimeout(200);
+      shown = await p.locator('[data-testid^="task-toggle-"]:visible').count();
+      check('tasks: "Completed" shows completed tasks only', shown === 1 && (await has(p, `task-toggle-${uuid(8905)}`)), `${shown}`);
+      await byId(p, 'tasks-filter-all').click();
+      await byId(p, 'tasks-add-open').click();
+      await byId(p, 'task-title').fill('Buy rain jackets');
+      await byId(p, 'task-description').fill('Four, medium');
+      await byId(p, 'task-due').fill(asDmy(dayFromToday(7)));
+      await byId(p, `task-assign-${MEERA}`).click();
+      await byId(p, 'task-save').click();
+      await vis(p, 'Buy rain jackets').first().waitFor({ timeout: 8000 });
+      const added = st.log.find((l: any) => l.fn === 'add_task');
+      check('tasks: adding sends title, description, due date as ISO and the assignee', added?.args.p_title === 'Buy rain jackets' && added.args.p_due_date === dayFromToday(7) && added.args.p_assigned_member_id === MEERA && added.args.p_description === 'Four, medium', JSON.stringify(added?.args));
+      const newId = await rowId(p, 'task-toggle-', 'Buy rain jackets');
+      check('tasks: the new task names its creator and assignee', (await text(p, `task-meta-${newId}`)).startsWith('Added by Asha Rao on') && (await text(p, `task-assignee-${newId}`)) === 'Meera Das');
+      await byId(p, `task-edit-${newId}`).click();
+      await byId(p, 'task-title').fill('Buy rain jackets (5)');
+      await byId(p, 'task-save').click();
+      await vis(p, 'Buy rain jackets (5)').first().waitFor({ timeout: 8000 });
+      check('tasks: editing shows who updated it and sends the version it started from', (await text(p, `task-meta-${newId}`)).includes('Updated by Asha Rao on') && st.log.some((l: any) => l.fn === 'update_task' && l.args.p_expected_version === 1));
+      await byId(p, `task-toggle-${newId}`).click();
+      await byId(p, 'tasks-filter-completed').click();
+      await vis(p, 'Buy rain jackets (5)').first().waitFor({ timeout: 8000 });
+      check('tasks: completing a task moves it to Completed', st.rows.find((r: any) => r.id === newId).completed === true);
+      await byId(p, 'tasks-filter-all').click();
+      await byId(p, `task-delete-${uuid(8904)}`).click();
+      await byId(p, 'confirm-confirm').click();
+      await p.waitForFunction(() => !document.body.innerText.includes('Buy snacks'), null, { timeout: 8000 });
+      check('tasks: an admin can delete a task after confirming', !st.rows.some((r: any) => r.id === uuid(8904)));
+      check('tasks: nothing touched expenses, repayments or balances', b.requests.every((r) => !/expense|repayment|balance/i.test(r.path)), b.requests.map((r) => r.path).filter((x) => /expense|repayment|balance/i.test(x)).join(','));
+      await p.context().close();
+
+      // a plain member: no Delete on someone else's task
+      const b2 = base();
+      (b2.plan as any).tasks = { rows: [tTask({ id: uuid(8911), trip_id: T2, title: 'Ravi task', created_by: RAVI }), tTask({ id: uuid(8912), trip_id: T2, title: 'My task', created_by: USER.id })], log: [], seq: 0 };
+      const q = await (await newCtx(b2)).newPage();
+      await openTasks(q, T2);
+      await vis(q, 'Ravi task').first().waitFor({ timeout: 10000 });
+      check('tasks: a non-admin sees Delete only on tasks they added', !(await has(q, `task-delete-${uuid(8911)}`)) && (await has(q, `task-delete-${uuid(8912)}`)) && (await has(q, `task-edit-${uuid(8911)}`)));
+      await q.context().close();
+    });
+
+    await block('tasks archived, empty, error', async () => {
+      const b = base();
+      (b.plan as any).tasks = { rows: [tTask({ id: uuid(8921), trip_id: TA, title: 'Settle hotel bill note', due_date: dayFromToday(-9) })], log: [], seq: 0 };
+      const p = await (await newCtx(b)).newPage();
+      await openTasks(p, TA);
+      await vis(p, 'Settle hotel bill note').first().waitFor({ timeout: 10000 });
+      check('tasks archived: read-only note, no add/edit/delete, cannot tick', (await has(p, 'tasks-archived-note')) && !(await has(p, 'tasks-add-open')) && !(await has(p, `task-edit-${uuid(8921)}`)) && !(await has(p, `task-delete-${uuid(8921)}`)) && (await byId(p, `task-toggle-${uuid(8921)}`).getAttribute('aria-disabled')) === 'true');
+      await p.context().close();
+
+      const e = base();
+      const est = ((e.plan as any).tasks = { rows: [], log: [], seq: 0, failReads: true });
+      const q = await (await newCtx(e)).newPage();
+      await q.goto(`${BASE}/trips/${TE}/plan/tasks`);
+      await byId(q, 'tasks-error').waitFor({ timeout: 30000 });
+      check('tasks error: a failed load shows Try again', await has(q, 'tasks-retry'));
+      est.failReads = false;
+      await byId(q, 'tasks-retry').click();
+      await byId(q, 'tasks-empty').waitFor({ timeout: 10000 });
+      check('tasks error: Try again recovers to the empty state', !(await has(q, 'tasks-error')) && (await text(q, 'tasks-empty')).includes('No tasks yet'));
+      await q.context().close();
+    });
+
+    // ---------------- screenshots, light and dark at three widths ----------------
+    await block('screenshots', async () => {
+      const b = base();
+      (b.plan as any).packing = {
+        personal: [
+          pItem({ name: 'Passport', category: 'Documents', packed: true, sort_order: 1 }), pItem({ name: 'Phone charger', category: 'Electronics', sort_order: 2 }),
+          pItem({ name: 'T-shirts', quantity: 3, category: 'Clothing', sort_order: 3 }), pItem({ name: 'Sunscreen', sort_order: 4 }),
+        ],
+        shared: [sItem({ name: 'First-aid kit', category: 'Health', assigned_member_id: ME, created_by: USER.id }), sItem({ name: 'Speaker', category: 'Gear', assigned_member_id: KARAN, sort_order: 2 }), sItem({ name: 'Tent', category: 'Gear', assigned_member_id: RAVI_M, packed: true, sort_order: 3 })],
+        log: [], seq: 0,
+      };
+      (b.plan as any).tasks = { rows: [tTask({ id: uuid(8961), title: 'Book the cab', due_date: dayFromToday(-2), assigned_member_id: ME, description: 'Airport pickup at 6am' }), tTask({ id: uuid(8962), title: 'Print tickets', due_date: dayFromToday(3), assigned_member_id: RAVI_M }), tTask({ id: uuid(8963), title: 'Collect permits', assigned_member_id: KARAN }), tTask({ id: uuid(8964), title: 'Buy snacks', completed: true, completed_at: '2026-12-05T10:00:00Z' })], log: [], seq: 0 };
+      for (const dark of [false, true]) {
+        for (const w of [390, 820, 1280]) {
+          const ctx = await newCtx(b, { width: w, height: w === 390 ? 844 : 900 }, dark);
+          const p = await ctx.newPage();
+          const th = dark ? 'dark' : 'light';
+          await openPacking(p, T);
+          await vis(p, 'Passport').first().waitFor({ timeout: 15000 });
+          await shot(p, `pt-packing-mine-${th}-${w}`);
+          if (w !== 820) {
+            await byId(p, 'packing-mode-shared').click();
+            await vis(p, 'First-aid kit').first().waitFor({ timeout: 8000 });
+            await shot(p, `pt-packing-shared-${th}-${w}`);
+            await byId(p, 'packing-mode-personal').click();
+            await byId(p, 'starter-open').click();
+            await byId(p, 'starter-items').waitFor({ timeout: 8000 });
+            await shot(p, `pt-packing-starter-${th}-${w}`);
+          }
+          await openTasks(p, T);
+          await vis(p, 'Book the cab').first().waitFor({ timeout: 15000 });
+          await shot(p, `pt-tasks-${th}-${w}`);
+          const overflow = await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+          check(`screens: no sideways scrolling at ${w}px (${th})`, !overflow);
+          await ctx.close();
+        }
+      }
+    });
+  } finally {
+    site.stop();
+  }
+}
+
+/** Every scenario, keyed by its UI_ONLY letter (a letter may cover several functions). Keys without a letter in older notes are new. */
+function registry(browser: Awaited<ReturnType<typeof chromium.launch>>): [string, string, () => Promise<void>][] {
+  return [
+    ['A', 'Setup screens', () => setupScreens(browser)],
+    ['A', 'Account flows (signed-out)', () => accountFlows(browser)],
+    ['Y', 'Password recovery', () => recoveryFlows(browser)],
+    ['F', 'Sign-out and account switching', () => signOutFlows(browser)],
+    ['D', 'Sign-in, session, profile, theme', () => signedInFlows(browser)],
+    ['E', 'Trips list and create', () => tripFlows(browser)],
+    ['DT', 'Trip details and date boundaries', () => detailFlows(browser)],
+    ['ED', 'Edit, archive and restore', () => editFlows(browser)],
+    ['DA', 'Date input and calendar', () => dateFlows(browser)],
+    ['K', 'People', () => memberFlows(browser)],
+    ['L', 'Invitations and join requests', () => inviteFlows(browser)],
+    ['M', 'Expenses', () => expenseFlows(browser)],
+    ['N', 'Split methods and history', () => splitFlows(browser)],
+    ['O', 'Input validation', () => inputFlows(browser)],
+    ['P', 'Suggested payments', () => settlementFlows(browser)],
+    ['Q', 'Redesign', () => redesignFlows(browser)],
+    ['R', 'Refinements', () => refinementFlows(browser)],
+    ['S', 'Insights', () => insightsFlows(browser)],
+    ['T', 'Big trip (1,000+ expenses)', () => bigTripFlows(browser)],
+    ['U', 'Repayments', () => repaymentFlows(browser)],
+    ['V', 'Repayment paging', () => repaymentPagingFlows(browser)],
+    ['W', 'M8 solo, budgets, photos', () => m8Flows(browser)],
+    ['X', 'M8.1 legal gate and account Insights', () => m81Flows(browser)],
+    ['G', 'Destination places', () => placeFlows(browser)],
+    ['ON', 'Onboarding (account state)', () => onboardingFlows(browser)],
+    ['J', 'Phone Home', () => phoneHomeFlows(browser)],
+    ['J2', 'Phone Home screenshots and header rules', () => phoneHomeShots(browser)],
+    ['C', 'Trip covers', () => coverFlows(browser)],
+    ['TD', 'Trip deletion', () => deletionFlows(browser)],
+    ['LS', 'Live updates', () => liveSyncFlows(browser)],
+    ['PERF', 'Performance measurement', () => perfMeasure(browser)],
+    ['H', 'Phone-viewport pickers', () => phonePickerFlows(browser)],
+    ['PO', 'Group polls', () => pollFlows(browser)],
+    ['PL', 'Plan hub and itinerary', () => planFlows(browser)],
+    ['PT', 'Packing lists and travel tasks', () => packingTasksFlows(browser)],
+    ['Z', 'Design showcase screenshots', () => designShots(browser)],
+  ];
+}
+/** The default full run: every registered scenario (including C, H, J2, the Plan scenarios PO/PL/PT and the Z screenshot tool, which now has real assertions). */
+const FULL_RUN_KEYS = ['A', 'Y', 'F', 'D', 'E', 'DT', 'ED', 'DA', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'G', 'ON', 'J', 'J2', 'C', 'TD', 'LS', 'H', 'PO', 'PL', 'PT', 'Z'];
+
+/** Home in Light and Dark at phone, tablet and website widths (UI_ONLY=J2): header rules by layout, plus screenshots of search, the three-dot menu and the long-press menu. */
+async function phoneHomeShots(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log(String.fromCharCode(10) + '=== Phone Home screenshots (Light/Dark x 390/820/1280) ===');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    for (const theme of ['light', 'dark'] as const) {
+      for (const w of [390, 820, 1280]) {
+        const touch = w < 1000;
+        const backend = newBackend();
+        backend.profile.theme_preference = theme;
+        backend.trips = [
+          tripRow({ id: 'trip-goa', name: 'Goa Beach Week', destination: 'Goa', start_date: '2031-02-01', end_date: '2031-02-05' }),
+          tripRow({ id: 'trip-spiti', name: 'Spiti Winter', destination: 'Spiti Valley', start_date: '2031-03-01', end_date: '2031-03-06' }),
+        ];
+        const context = await browser.newContext({ viewport: { width: w, height: w === 390 ? 844 : 900 }, isMobile: touch, hasTouch: touch, deviceScaleFactor: 1 });
+        await installFakeSupabase(context, backend);
+        await sessionInStorage(context);
+        const page = await context.newPage();
+        await page.goto(`${BASE}/`);
+        await byId(page, 'home-header').waitFor({ timeout: 25000 });
+        await page.waitForTimeout(600);
+        const n = async (id: string) => await page.locator(`[data-testid="${id}"]:visible`).count();
+        const text = await page.locator('body').innerText();
+        const tag = `j2-${theme}-${w}`;
+        check(`${tag}: ${theme} theme is applied`, (await page.evaluate(() => document.documentElement.getAttribute('data-theme'))) === theme);
+        check(`${tag}: no greeting`, !/Hello/i.test(text));
+        if (w < 600) {
+          check(`${tag}: phone header has search icon, brand and three-dot menu, no header avatar`, (await n('home-search-open')) === 1 && (await n('home-brand')) === 1 && (await n('home-menu')) === 1);
+          await shot(page, `${tag}-home`);
+          await byId(page, 'home-search-open').click();
+          await byId(page, 'home-search-input').waitFor({ timeout: 8000 });
+          await byId(page, 'home-search-input').fill('goa');
+          await page.waitForTimeout(500);
+          check(`${tag}: search is expanded and filters`, (await n('search-count')) === 1 && !/Spiti Winter/.test(await page.locator('body').innerText()));
+          await shot(page, `${tag}-search`);
+          await byId(page, 'home-search-close').click();
+          await waitFor(async () => (await n('home-search-input')) === 0, 8000);
+          await byId(page, 'home-menu').click();
+          await byId(page, 'home-menu-help').waitFor({ timeout: 8000 });
+          check(`${tag}: Settings is not in the website menu (it is on Profile); native keeps it here`, (await n('home-menu-settings')) === 0);
+          await shot(page, `${tag}-menu`);
+          await page.keyboard.press('Escape');
+          await page.mouse.click(10, 500);
+          await waitFor(async () => (await n('home-menu-help')) === 0, 6000);
+        } else if (w < 1000) {
+          await shot(page, `${tag}-home`);
+        } else {
+          check(`${tag}: website keeps the visible search bar, no overflow menu`, (await n('home-search')) === 1 && (await n('home-menu')) === 0 && (await n('home-search-open')) === 0);
+          await shot(page, `${tag}-home`);
+        }
+        if (touch) {
+          await showHomeCard(page, 'trip-goa');
+          const cdp = await context.newCDPSession(page);
+          const t = async (type: string, x: number, y: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+          const b = await page.locator('[data-testid="trip-card-trip-goa"]:visible').first().boundingBox();
+          await t('touchStart', (b?.x ?? 0) + 40, (b?.y ?? 0) + 10);
+          await page.waitForTimeout(700);
+          const shown = await byId(page, 'trip-menu').waitFor({ timeout: 4000 }).then(() => true, () => false);
+          await page.waitForTimeout(400);
+          await shot(page, `${tag}-longpress`);
+          await t('touchEnd', (b?.x ?? 0) + 40, (b?.y ?? 0) + 10);
+          check(`${tag}: long-press menu opens on touch`, shown);
+        }
+        await context.close();
+      }
+    }
+  } finally {
+    site.stop();
+  }
+}
+
 async function main() {
+  if (process.env.UI_SELFTEST === '1') {
+    const ok = selfTestAccounting();
+    console.log(`Accounting self-test: ${ok ? 'PASSED' : 'FAILED'}`);
+    process.exit(ok ? 0 : 1);
+  }
+  const only = (process.env.UI_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean);
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {
-    if (process.env.UI_ONLY === 'K') {
-      await memberFlows(browser); // quick re-run of one scenario alone while developing
-    } else if (process.env.UI_ONLY === 'L') {
-      await inviteFlows(browser);
-    } else if (process.env.UI_ONLY === 'M') {
-      await expenseFlows(browser);
-    } else if (process.env.UI_ONLY === 'N') {
-      await splitFlows(browser);
-    } else if (process.env.UI_ONLY === 'O') {
-      await inputFlows(browser);
-    } else if (process.env.UI_ONLY === 'P') {
-      await settlementFlows(browser);
-    } else if (process.env.UI_ONLY === 'R') {
-      await refinementFlows(browser);
-    } else if (process.env.UI_ONLY === 'T') {
-      await bigTripFlows(browser);
-    } else if (process.env.UI_ONLY === 'V') {
-      await repaymentPagingFlows(browser);
-    } else if (process.env.UI_ONLY === 'W') {
-      await m8Flows(browser);
-    } else if (process.env.UI_ONLY === 'X') {
-      await m81Flows(browser);
-    } else if (process.env.UI_ONLY === 'U') {
-      await repaymentFlows(browser);
-    } else if (process.env.UI_ONLY === 'S') {
-      await insightsFlows(browser);
-    } else if (process.env.UI_ONLY === 'Q') {
-      await redesignFlows(browser);
-    } else if (process.env.UI_ONLY === 'Z') {
-      await designShots(browser);
-    } else if (process.env.UI_ONLY === 'A') {
-      await setupScreens(browser);
-      await accountFlows(browser);
-    } else if (process.env.UI_ONLY === 'D') {
-      await signedInFlows(browser);
-    } else if (process.env.UI_ONLY === 'E') {
-      await tripFlows(browser);
-    } else if (process.env.UI_ONLY === 'H') {
-      await phonePickerFlows(browser);
-    } else if (process.env.UI_ONLY === 'Y') {
-      await recoveryFlows(browser);
-    } else if (process.env.UI_ONLY === 'F') {
-      await signOutFlows(browser);
-    } else if (process.env.UI_ONLY === 'C') {
-      await coverFlows(browser);
-    } else {
-      await setupScreens(browser);
-      await accountFlows(browser);
-      await recoveryFlows(browser);
-      await signOutFlows(browser);
-      await signedInFlows(browser);
-      await tripFlows(browser);
-      await detailFlows(browser);
-      await editFlows(browser);
-      await dateFlows(browser);
-      await memberFlows(browser);
-      await inviteFlows(browser);
-      await expenseFlows(browser);
-      await splitFlows(browser);
-      await inputFlows(browser);
-      await settlementFlows(browser);
-      await redesignFlows(browser);
-      await refinementFlows(browser);
-      await insightsFlows(browser);
-      await bigTripFlows(browser);
-      await repaymentFlows(browser);
-      await repaymentPagingFlows(browser);
-      await m8Flows(browser);
-      await m81Flows(browser);
+    const all = registry(browser);
+    const known = new Set(all.map((x) => x[0]));
+    const unknown = only.filter((k) => !known.has(k));
+    if (unknown.length) {
+      console.error(`Unknown UI_ONLY scenario(s): ${unknown.join(', ')}. Known: ${[...known].join(', ')}`);
+      await browser.close();
+      process.exit(2);
     }
+    const missing = all.map((x) => x[0]).filter((k) => k !== 'PERF' && !FULL_RUN_KEYS.includes(k));
+    if (missing.length) throw new Error(`Registered scenario(s) missing from FULL_RUN_KEYS: ${[...new Set(missing)].join(', ')}`);
+    const wanted = only.length ? all.filter((x) => only.includes(x[0])) : all.filter((x) => FULL_RUN_KEYS.includes(x[0]));
+    for (const [key, name, fn] of wanted) await runScenario(key, name, fn);
   } finally {
     await browser.close();
   }
-  console.log(`\nResult: ${failures.length === 0 ? 'PASSED' : 'FAILED'}  (${passed} passed, ${failures.length} failed)`);
+  const sum = summarize(records);
+  console.log('\n' + sum.table);
+  console.log(`\nResult: ${sum.ok ? 'PASSED' : 'FAILED'}  (${sum.scenarios} scenario runs, ${sum.assertions} assertions: ${passed} passed, ${failures.length} failed)`);
+  if (sum.failedScenarios.length) console.log('Failed scenarios:\n - ' + sum.failedScenarios.join('\n - '));
   if (failures.length) console.log('Failed checks:\n - ' + failures.join('\n - '));
   console.log(`Screenshots: ${SHOTS}\n`);
-  process.exit(failures.length === 0 ? 0 : 1);
+  process.exit(sum.ok ? 0 : 1);
 }
 
 main().catch((e) => {

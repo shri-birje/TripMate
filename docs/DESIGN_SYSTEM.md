@@ -22,7 +22,7 @@ Dark: neutral `#121212` / `#1E1E1E` / `#292929` / `#363636`, primary fill `#315A
 
 ## Appearance (Light / Dark / System)
 
-Settings offers three radio options: Light, Dark, System (44 px targets, labelled, selected = filled chip plus bold text and `aria-checked`). System is the default when nothing is stored and follows the device live (RN `useColorScheme` on phones, `prefers-color-scheme` on web). The choice is kept on the device (`tripmate.theme-preference`, value `light|dark|system`) and saved to `profiles.theme_preference` (the column already allows `system`; no schema change). Because that column defaults to `'light'` for every profile, an account value of `light` is not adopted onto a device with no choice (it cannot be told from a real pick); `dark`/`system` are. A device choice always wins. The logged-out website switch stays a two-state Light/Dark control (there is no system icon; it highlights the resolved scheme and a click is an explicit choice). Web first paint: `apps/app/public/index.html` (the template used by `output: single`) and `+html.tsx` (static output) carry an inline script that sets `data-theme` and the html background before React loads. Native: `userInterfaceStyle` is `automatic` in `app.json` (it was `light`, which hid the OS dark setting); this native-config change must be verified on a real Android build. Palettes unchanged.
+Settings offers two radio options: **Light** and **Dark** (44 px targets, labelled, selected = filled chip plus bold text and `aria-checked`). There is no System option (ADR-086). First launch is Light. The choice is kept on the device (`tripmate.theme-preference`, `light|dark`) and saved to `profiles.theme_preference`; the column still tolerates a legacy `system`, which is read as the device's current scheme once and then rewritten as an explicit `dark`/`light`. A device choice always wins; an account value of `light` is not adopted onto a device with no choice (it cannot be told from a real pick), `dark` is. Web first paint: `apps/app/public/index.html` and `+html.tsx` carry an inline script that sets `data-theme` and the background before React loads. Native: `userInterfaceStyle` is `automatic` in `app.json` so the OS dark setting is not hidden from the app's own Light/Dark toggle; the app still only offers Light and Dark.
 
 ## Typography
 
@@ -51,3 +51,16 @@ No UI dependency was added. `npx expo install --check` reports `expo` 58.0.25 (e
 ## Currencies
 
 The app offers a catalogue of 27 currencies (`packages/core/src/currency.ts`). That catalogue is enforced only in app and core validation: the database columns `trips.currency` and `profiles.preferred_currency` are `char(3)` with a `^[A-Z]{3}$` check, so SQL does not restrict them to the catalogue (see the private development notes, "Server-side validation gap"). Edit Trip shows the currency read-only with the text "Trip currency is set when the trip is created."
+
+## Logo and app icon
+
+The mark is a rounded suitcase (trip) carrying a location pin (planning), with a small checklist card (tasks) and a donut chart (expenses) as secondary shapes. Colours: evergreen suitcase gradient (`#5E9B7D` to `#315A46`), teal and aqua accents, a soft amber pin and chart wedge as the only warm accent, on a deep evergreen-navy background (`#16342A` to `#0E1C2A`; Android adaptive icon colour `#10241D`).
+
+| File | Use |
+| --- | --- |
+| `apps/app/assets/icon.png` | 1024 px launcher/store icon, full-bleed square (platforms round it) |
+| `apps/app/assets/android-icon-foreground.png`, `-background.png`, `-monochrome.png` | Android adaptive icon layers (artwork inside the central safe zone; monochrome is a single-colour silhouette for themed icons) |
+| `apps/app/assets/favicon.png`, `apps/app/public/apple-touch-icon.png` | Web favicon (48 px) and iOS home-screen icon (180 px) |
+| `apps/app/assets/brand/mark-64.png`, `mark-128.png`, `mark-192.png` | Simplified suitcase-and-pin mark used by `Brand` / `BrandMark` next to the wordmark |
+
+Vector sources live in `apps/app/assets/brand/*.svg`. Regenerate every PNG with `node scripts/render-brand-assets.mjs` (uses playwright-core and Microsoft Edge). Edit the SVG geometry in that script, not the PNGs.

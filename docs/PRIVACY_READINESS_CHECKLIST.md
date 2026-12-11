@@ -50,6 +50,23 @@ Legend: **Done** = implemented and tested locally. **Partial** = some of it exis
 
 Account email and password hash (Supabase Auth; Google identity if used); profile name, UPI ID, currency, theme, optional profile photo (private Storage); trips, members (including guest names), invitations and join requests; expenses, splits, payers, revisions, private expenses, budgets; repayments, reversals and events; legal acceptances and optional consents; sign-in session in device storage; pending invite and consent hints in browser storage (cleared on use). **No analytics, advertising or tracking SDKs.** Processors: Supabase (database, Auth, Storage), the web host (to be named), Google (only if Google sign-in is enabled). Region of each: **Owner to record.**
 
+### Third-party disclosure: destination and place search
+
+When a person types in a destination or place search box, the typed text is sent to Open-Meteo's geocoding API (geocoding-api.open-meteo.com, GeoNames data) to suggest matches. Only the typed text is sent, after at least 3 characters: no account, name, trip, member or device identifier. As with any web request, the service sees the requester's IP address. The feature is optional (manual entry always works and nothing is sent unless the person types in the box) and TripMate keeps no record of searches; only the place the person chooses to save on a trip is stored. The Privacy policy draft (in-app, section "Destination and place search") discloses this. **Owner:** confirm the operator's position on the service's own terms and add Photon to the final processor list; if search is ever moved to a paid or self-hosted geocoder, update this note and the policy.
+
+### Requirement before public production launch: planning data in the personal data export
+
+The personal data export must include the person's own planning data (personal packing items, tasks assigned to or created by them, activities, shared packing items and polls they created, and their own votes) without exposing other members' ids or private data. It does not block the restricted portfolio demonstration. Poll results show counts only and individual votes stay hidden, but polls must not be described as anonymous, because totals in a small group can reveal how a member voted. Details: `docs/LEGAL_VERSIONING_BEFORE_LAUNCH.md`.
+
 ## E. What must be supplied before public launch
 
 Legal operator name and address; support and grievance contacts; approved Terms, Privacy notice and cookie notice with real version labels; retention periods; backup policy; Supabase and hosting regions; incident runbook; decisions D1-D9 (deletion) and D-C1 to D-C3 (children); a lawyer's review of everything above.
+
+## Added 2026-12-10: trip cover photos, photo cropping, keeping screens current
+
+- **Signed picture links (2026-12-11):** private pictures are shown through links that expire after 15 minutes (previously one hour); a former member keeps access to an already-issued link for at most that long.
+- **Destination search (2026-12-11):** states, countries and major places are answered from a dataset bundled in the app (GeoNames, CC BY 4.0), so no text is sent for them; other typed text still goes to Open-Meteo (see `docs/PLACES_DATA.md`).
+- **Trip cover photos (migration #27, not yet applied):** a trip administrator may upload a photo. It is re-encoded on the device (1280 x 720 JPEG, at most 900 KB; camera and location metadata removed), stored once per trip in the private `trip-covers` bucket, and shown through one-hour signed links to current members only. Former members lose access; the replaced file is deleted; a failed upload can leave one small unreferenced file (listing query in `docs/M27_M30_MIGRATION_RUNBOOK.md`). **Launch requirement:** the final privacy text must name cover photos (added to the draft policy now), say that trip members (not only the uploader) can see them, state a retention period, and advise people not to upload photographs of others without their agreement. Account deletion and data export must include or remove cover files for trips the person administers (see `docs/ACCOUNT_DELETION_ARCHITECTURE.md`; not yet implemented).
+- **Photo cropping** happens entirely on the device before anything is uploaded; cancelling uploads nothing.
+- **Keeping screens current** uses ordinary reads (ADR-088); no new data is sent anywhere, no persistent connection, nothing private in event payloads. No privacy-policy change is required for it.
+- **Destination search** now uses Open-Meteo's geocoding API (ADR-087); the processor change is reflected in the draft policy and must be in the final one.

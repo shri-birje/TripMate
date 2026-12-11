@@ -160,7 +160,7 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     actor R as Rahul, debtor
-    actor S as Shri, creditor
+    actor S as Meera, creditor
     participant C as Client
     participant P as API
     participant D as PostgreSQL
@@ -170,7 +170,7 @@ sequenceDiagram
     C->>P: GET settlement-plan
     P->>D: Read ledger, expenses and repayments
     P->>P: Compute nets, then greedy minimal transfers using core
-    P-->>C: Rahul pays Shri 2000 rupees
+    P-->>C: Rahul pays Meera 2000 rupees
     R->>C: Tap Pay
     C->>P: PUT repayment, status pending, from_suggestion true
     P->>D: Insert repayment as pending

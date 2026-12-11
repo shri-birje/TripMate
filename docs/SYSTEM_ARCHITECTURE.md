@@ -152,18 +152,18 @@ Defined in [DATABASE_SCHEMA.md §5](DATABASE_SCHEMA.md): `net = paid − share +
 
 This yields at most *(non-zero members − 1)* transfers. The theoretical minimum is *(non-zero members − number of zero-sum groups)*; finding it is NP-hard in general, so the greedy result is used (optimal in most small groups); an exact subset search for groups ≤ ~12 can be added later without changing the API.
 
-**Worked example from the product brief** (each share ₹8,000; paid: Shri 15,000 · Rahul 12,000 · Amit 10,000 · Kiran 5,000 · Rohan 4,000 · Akash 2,000):
+**Worked example from the product brief** (each share ₹8,000; paid: Meera 15,000 · Rahul 12,000 · Amit 10,000 · Kiran 5,000 · Rohan 4,000 · Akash 2,000):
 
 | Member | Net |
 |---|---|
-| Shri | +₹7,000 |
+| Meera | +₹7,000 |
 | Rahul | +₹4,000 |
 | Amit | +₹2,000 |
 | Kiran | −₹3,000 |
 | Rohan | −₹4,000 |
 | Akash | −₹6,000 |
 
-Greedy plan: Akash→Shri ₹6,000 · Rohan→Rahul ₹4,000 · Kiran→Amit ₹2,000 · Kiran→Shri ₹1,000 = **4 transfers** (also the theoretical minimum here: two zero-sum groups among 6 people). This will be a unit test.
+Greedy plan: Akash→Meera ₹6,000 · Rohan→Rahul ₹4,000 · Kiran→Amit ₹2,000 · Kiran→Meera ₹1,000 = **4 transfers** (also the theoretical minimum here: two zero-sum groups among 6 people). This will be a unit test.
 
 ### 6.5 Explanation
 `GET …/balances/:memberId/explanation` returns the line items behind a balance (each expense: amount paid, share, effect; each repayment: effect), so the UI can answer "why do I owe this?" with real records, never with generated text.
@@ -248,7 +248,7 @@ TripMate/
 
 ### 8.4 Theme management
 - Design tokens (colour, spacing, radius, type scale) defined once with **light** and **dark** value sets from the approved palette (forest/sage greens, warm ivory, earthy neutrals; restrained amber/green/red for status).
-- `ThemeProvider` resolves `light | dark | system`. **First launch = light** regardless of device setting. Choice persists locally (AsyncStorage / localStorage) for instant start, and to `profiles.theme_preference` when logged in so it follows the user across devices.
+- `ThemeProvider` resolves `light | dark` only (a stored legacy `system` is read as the device's scheme once, then saved as that explicit choice). **First launch = light** regardless of device setting. Choice persists locally (AsyncStorage / localStorage) for instant start, and to `profiles.theme_preference` when logged in so it follows the user across devices.
 - No hard-coded colours in components; everything reads tokens, so one switch updates cards, nav, forms, charts, modals and inputs together.
 - Numbers use tabular figures; amounts use Indian grouping.
 

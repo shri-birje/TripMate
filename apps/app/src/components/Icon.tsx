@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { View, type ViewStyle } from 'react-native';
 
-export type IconName = 'home' | 'search' | 'plus' | 'archive' | 'user' | 'back' | 'check' | 'users' | 'split' | 'scale' | 'link' | 'clock' | 'route' | 'sun' | 'moon' | 'bus' | 'bed' | 'utensils' | 'bag' | 'backpack' | 'ticket' | 'fuel' | 'dots' | 'tag' | 'chevron' | 'arrowRight' | 'close' | 'insights' | 'globe' | 'lock' | 'devices' | 'edit' | 'settings' | 'help';
+export type IconName = 'eye' | 'eyeOff' | 'home' | 'search' | 'plus' | 'archive' | 'user' | 'back' | 'check' | 'users' | 'split' | 'scale' | 'link' | 'clock' | 'route' | 'sun' | 'moon' | 'bus' | 'bed' | 'utensils' | 'bag' | 'backpack' | 'ticket' | 'fuel' | 'dots' | 'tag' | 'chevron' | 'arrowRight' | 'close' | 'insights' | 'globe' | 'lock' | 'devices' | 'edit' | 'settings' | 'help';
 
 /**
  * Small line icons drawn from plain shapes (no icon library and no SVG dependency), so they look the same on
@@ -114,6 +114,17 @@ export function Icon({ name, color, size = 24 }: { name: IconName; color: string
           <View style={{ ...abs, left: s * 0.1, top: s * 0.1, width: s * 0.8, height: s * 0.8, borderRadius: s, borderWidth: sw, borderColor: color }} />
           <View style={{ ...abs, left: s * 0.32, top: s * 0.1, width: s * 0.36, height: s * 0.8, borderRadius: s, borderWidth: sw, borderColor: color }} />
           <View style={{ ...abs, left: s * 0.12, top: (s - sw) / 2, width: s * 0.76, height: sw, borderRadius: sw, backgroundColor: color }} />
+        </>
+      );
+      break;
+    case 'eye':
+    case 'eyeOff':
+      // an almond with a pupil; the "off" version has a diagonal line through it
+      body = (
+        <>
+          <View style={{ ...abs, left: s * 0.1, top: s * 0.26, width: s * 0.8, height: s * 0.48, borderRadius: s, borderWidth: sw, borderColor: color }} />
+          <View style={{ ...abs, left: s * 0.38, top: s * 0.38, width: s * 0.24, height: s * 0.24, borderRadius: s, backgroundColor: color }} />
+          {name === 'eyeOff' && <View style={{ ...abs, left: s * 0.1, top: s * 0.46, width: s * 0.8, height: sw, borderRadius: sw, backgroundColor: color, transform: [{ rotate: '-35deg' }] }} />}
         </>
       );
       break;

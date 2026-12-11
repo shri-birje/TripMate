@@ -3,6 +3,7 @@ import { Pressable, Text, TextInput, View, type TextInputProps } from 'react-nat
 import { fontFamily } from '../theme/fonts';
 import { fontSize, radius, spacing } from '../theme/tokens';
 import { useTheme } from '../theme/ThemeProvider';
+import { Icon } from './Icon';
 import { AppText } from './AppText';
 import { StatusGlyph } from './Banner';
 import { useSurface } from './Surface';
@@ -57,7 +58,8 @@ export function TextField({ label, error, helper, placeholder, secret = false, t
       <View
         style={{
           flexDirection: 'row',
-          alignItems: 'center',
+          alignItems: 'stretch',
+          overflow: 'hidden', // nothing, text or the show/hide control, can be drawn across the border
           minHeight: 48,
           borderRadius: radius.md,
           // Flat tonal field: no outline, except a clear error ring (an error must not rely on text alone).
@@ -87,6 +89,8 @@ export function TextField({ label, error, helper, placeholder, secret = false, t
           }}
           style={{
             flex: 1,
+            flexShrink: 1,
+            minWidth: 0, // lets the field shrink inside its box instead of pushing the control out (web and Android Chrome)
             minHeight: input.multiline ? 96 : 46,
             paddingHorizontal: spacing.md,
             paddingVertical: input.multiline ? spacing.sm : 0,
@@ -104,10 +108,11 @@ export function TextField({ label, error, helper, placeholder, secret = false, t
             onPress={() => setRevealed((v) => !v)}
             role="button"
             aria-label={revealed ? 'Hide password' : 'Show password'}
-            hitSlop={8}
-            style={{ paddingHorizontal: spacing.md, minHeight: 46, minWidth: 44, justifyContent: 'center' }}
+            aria-pressed={revealed}
+            hitSlop={6}
+            style={({ pressed }) => ({ flexShrink: 0, width: 48, minHeight: 46, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.6 : 1 })}
           >
-            <Text style={{ color: colors.primaryText, fontWeight: '600', fontSize: fontSize.small }}>{revealed ? 'Hide' : 'Show'}</Text>
+            <Icon name={revealed ? 'eyeOff' : 'eye'} color={colors.textSecondaryOnSurface} size={22} />
           </Pressable>
         )}
       </View>

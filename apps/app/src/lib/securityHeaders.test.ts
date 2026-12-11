@@ -27,10 +27,10 @@ describe('production security headers', () => {
     expect(headers).toMatch(/\/_expo\/static\/\*\n  Cache-Control: public, max-age=31536000, immutable/);
     expect(headers).not.toMatch(/\/index\.html[\s\S]*immutable/);
   });
-  it('deep links are served the app by a 404.html copy of index.html (no redirect rule, which Cloudflare reports as a loop)', () => {
+  it('no top-level 404.html and no redirect rule: Cloudflare then serves index.html with 200 for every valid route (its built-in SPA fallback)', () => {
     expect(fs.existsSync(new URL('../../public/_redirects', import.meta.url))).toBe(false);
+    expect(fs.existsSync(new URL('../../public/404.html', import.meta.url))).toBe(false);
     const build = readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8');
-    expect(build).toContain('node scripts/spa-fallback.mjs apps/app/dist');
-    expect(readFileSync(new URL('../../../../scripts/spa-fallback.mjs', import.meta.url), 'utf8')).toContain('404.html');
+    expect(build).not.toContain('spa-fallback');
   });
 });

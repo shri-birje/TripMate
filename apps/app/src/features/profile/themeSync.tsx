@@ -8,13 +8,13 @@ import { useProfile, useUpdateTheme } from './profileApi';
  * Keeps the theme choice in step with the account, with this precedence:
  *
  *  1. A choice made on THIS device (browser or phone) always wins on that device.
- *  2. If the device has no choice yet, the account's saved Dark or System is used (and then remembered on the device). An account
+ *  2. If the device has no choice yet, the account's saved Dark is used (and then remembered on the device). An account
  *     value of 'light' is the column default for every profile, so it is not adopted (see adoptableAccountPreference).
- *  3. Otherwise System (follows the device).
+ *  3. Otherwise Light.
  *
  * Signing in never changes a theme chosen on the device, and this component never writes to the account: the account is only
- * updated when the person explicitly picks a theme (`useChangeTheme`). An old account value of "system" is turned into
- * Light or Dark by the theme provider.
+ * updated when the person explicitly picks a theme (`useChangeTheme`). The retired "system" value in older data is read as Light
+ * (account) or as the device's current Light or Dark (saved on the device) and is never written again.
  *
  * Place <ThemeProfileSync /> once, inside the auth and query providers.
  */

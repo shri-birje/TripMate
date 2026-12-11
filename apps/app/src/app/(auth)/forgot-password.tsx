@@ -1,4 +1,4 @@
-import { Link } from 'expo-router';
+import { Link, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { AppText } from '../../components/AppText';
@@ -17,7 +17,8 @@ import { spacing } from '../../theme/tokens';
  */
 export default function ForgotPasswordScreen() {
   const { requestPasswordReset } = useAuth();
-  const [email, setEmail] = useState('');
+  const { email: emailParam } = useLocalSearchParams<{ email?: string }>();
+  const [email, setEmail] = useState(typeof emailParam === 'string' ? emailParam : ''); // carried over from sign-in or sign-up
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

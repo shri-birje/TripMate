@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, TextInput, View } from 'react-native';
+import { Keyboard, Pressable, TextInput, View } from 'react-native';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
@@ -13,6 +13,7 @@ import { searchTripsByName } from '../../features/trips/tripSearch';
 import { Icon } from '../../components/Icon';
 import { useTheme } from '../../theme/ThemeProvider';
 import { spacing } from '../../theme/tokens';
+import { TripListSkeleton } from '../../components/skeletons';
 
 /**
  * Search: finds your trips by NAME among the trips already loaded on this device. (Searching by destination,
@@ -81,10 +82,7 @@ export default function SearchScreen() {
       />
 
       {isPending && (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }} testID="search-loading" aria-busy>
-          <ActivityIndicator color={colors.primaryText} />
-          <AppText tone="secondary">Loading your trips…</AppText>
-        </View>
+        <TripListSkeleton testID="search-loading" count={2} />
       )}
 
       {error && !trips && (

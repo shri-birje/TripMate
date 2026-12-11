@@ -4,6 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { useUserId } from '../auth/AuthProvider';
 import { tripDetailsKey } from './tripDetailsApi';
 import { tripsKey } from './tripApi';
+import type { SavedTrip } from './tripService';
 import { TripEditError, setTripArchived, updateTrip, type SetArchivedVars, type TripEditClient, type UpdateTripVars } from './tripEditService';
 
 /**
@@ -31,7 +32,7 @@ function useRefreshAfter(tripId: string) {
 
 export function useUpdateTrip(tripId: string) {
   const refresh = useRefreshAfter(tripId);
-  return useMutation<Trip, TripEditError, UpdateTripVars>({
+  return useMutation<SavedTrip, TripEditError, UpdateTripVars>({
     mutationFn: (vars) => updateTrip(client!, vars),
     onSettled: refresh,
   });

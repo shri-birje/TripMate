@@ -8,20 +8,12 @@ import { Icon, type IconName } from '../../components/Icon';
 import { TripPhoto } from '../../components/TripPhoto';
 import { fontFamily } from '../../theme/fonts';
 import { useReducedMotion } from '../../theme/motion';
-import { BalancesPreview, BudgetPreview, ExpensesPreview, HomePreview, InsightsPreview, PHONE_W, RepaymentsPreview } from '../../features/site/PhonePreviews';
+import { PHONE_W, ScreenshotPreview } from '../../features/site/PhonePreviews';
 import { SITE_MAX, SectionHeading, SiteFooter, SiteHeader, useSiteWidth } from '../../features/site/SiteParts';
 import { FEATURES, NOT_DOING, NO_MONEY_NOTICE, PREVIEW_SCREENS, STEPS, type PreviewKey } from '../../features/site/siteContent';
 import { useTheme } from '../../theme/ThemeProvider';
 import { radius, spacing } from '../../theme/tokens';
 
-const PREVIEW: Record<PreviewKey, (p: { scale: number }) => ReactNode> = {
-  trips: HomePreview,
-  expenses: ExpensesPreview,
-  balances: BalancesPreview,
-  repayments: RepaymentsPreview,
-  insights: InsightsPreview,
-  budget: BudgetPreview,
-};
 
 /**
  * The landing page's screen switcher: underline tabs that wrap onto a second line on a narrow screen instead of scrolling, so every label
@@ -89,8 +81,7 @@ export default function WelcomeScreen() {
   const phoneScale = sideBySide ? (wide ? 0.82 : 0.72) : Math.min(0.8, inner / PHONE_W);
   const featureCols = width >= 1100 ? 4 : medium ? 2 : 1;
   const current = PREVIEW_SCREENS.find((s) => s.key === screen) ?? PREVIEW_SCREENS[0];
-  const Preview = PREVIEW[current.key];
-
+  
   return (
     <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: colors.background }}>
       <ScrollView ref={scroller} testID="landing" contentContainerStyle={{ paddingBottom: 0 }}>
@@ -131,7 +122,7 @@ export default function WelcomeScreen() {
                       <TripPhoto scene="coast" slug="beach-4" seed="landing-hero" scrim={false} height={500} radiusAll={radius.xl} />
                     </View>
                     <View style={{ position: 'absolute', left: 0, bottom: 0 }}>
-                      <ExpensesPreview scale={0.62} />
+                      <ScreenshotPreview shot="expenses" scale={0.62} />
                     </View>
                   </View>
                 ) : (
@@ -157,7 +148,7 @@ export default function WelcomeScreen() {
                 style={{ flexDirection: sideBySide ? 'row' : 'column', alignItems: 'center', justifyContent: 'center', gap: sideBySide ? spacing.xl * 2 : spacing.lg }}
               >
                 <View testID={`preview-screen-${current.key}`}>
-                  <Preview scale={phoneScale} />
+                  <ScreenshotPreview shot={current.key} scale={phoneScale} />
                 </View>
                 <View style={{ flexShrink: 1, maxWidth: 440, gap: spacing.md, alignSelf: sideBySide ? 'center' : 'stretch' }}>
                   <AppText variant="heading" role="heading" aria-level={3} testID="preview-title" style={{ fontSize: medium ? 26 : 22, lineHeight: medium ? 32 : 28 }}>

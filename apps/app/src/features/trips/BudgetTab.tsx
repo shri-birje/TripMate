@@ -30,6 +30,7 @@ import { useCategoryBudgets, useMyBudget, useSetCategoryBudget, useSetMyBudget }
 import { useExpenseCategories, useExpenses } from './expenseApi';
 import { WRAPS } from './RepaymentParts';
 import { useTripKind } from './tripKindApi';
+import { CardSkeleton } from '../../components/skeletons';
 
 /** A thin bar showing how much of a budget is used. The state is also written in words, so it is never carried by colour alone. */
 function Bar({ p, testID }: { p: BudgetProgress; testID: string }) {
@@ -162,9 +163,7 @@ export function BudgetTab({ details }: { details: TripDetails }) {
 
   if (expenses.isPending || categories.isPending) {
     return (
-      <AppText tone="secondary" testID="budget-loading">
-        Loading your budget…
-      </AppText>
+      <CardSkeleton testID="budget-loading" label="Loading your budget" lines={4} />
     );
   }
   if (!computed || !categories.data || expenses.error) {

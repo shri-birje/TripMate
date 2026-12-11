@@ -1,35 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import { ONBOARDING_SLIDES, markOnboardingSeen, onboardingKey, readOnboardingSeen, shouldShowOnboarding } from './onboarding';
-
-const mem = () => {
-  const m = new Map<string, string>();
-  return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
-};
+import { ONBOARDING_SLIDES, isInviteRoute, shouldShowOnboarding } from './onboarding';
 
 describe('onboarding', () => {
   it('is at most three screens', () => expect(ONBOARDING_SLIDES.length).toBeLessThanOrEqual(3));
-  it('shows only on a phone, signed in, not yet seen, and not while an invitation is waiting', () => {
-    const base = { platform: 'native' as const, signedIn: true, seen: false, waitingInvite: false };
+
+  const base = { signedIn: true, pending: true as boolean | null, waitingInvite: false, onInviteRoute: false, dismissed: false };
+  it('shows when signed in and the account has not completed it (no platform or clock condition)', () => {
     expect(shouldShowOnboarding(base)).toBe(true);
-    expect(shouldShowOnboarding({ ...base, platform: 'web' })).toBe(false);
+  });
+  it('never shows when signed out (this includes a password-recovery session, which is not signed in)', () => {
     expect(shouldShowOnboarding({ ...base, signedIn: false })).toBe(false);
-    expect(shouldShowOnboarding({ ...base, seen: true })).toBe(false);
+  });
+  it('never shows for a completed account, or while the answer is unknown (loading, failed, database without the update)', () => {
+    expect(shouldShowOnboarding({ ...base, pending: false })).toBe(false);
+    expect(shouldShowOnboarding({ ...base, pending: null })).toBe(false);
+  });
+  it('never delays an invitation: not while one is waiting or open', () => {
     expect(shouldShowOnboarding({ ...base, waitingInvite: true })).toBe(false);
+    expect(shouldShowOnboarding({ ...base, onInviteRoute: true })).toBe(false);
   });
-  it('never flashes before the stored answer is known', () => {
-    expect(shouldShowOnboarding({ platform: 'native', signedIn: true, seen: null, waitingInvite: false })).toBe(false);
+  it('not again in this session once finished, skipped or deferred', () => {
+    expect(shouldShowOnboarding({ ...base, dismissed: true })).toBe(false);
   });
-  it('once seen (finished or skipped) it is remembered per person and does not repeat', async () => {
-    const s = mem();
-    expect(await readOnboardingSeen(s, 'u1')).toBe(false);
-    await markOnboardingSeen(s, 'u1');
-    expect(await readOnboardingSeen(s, 'u1')).toBe(true);
-    expect(await readOnboardingSeen(s, 'u2')).toBe(false); // another person on the same device still sees it
-    expect(s.m.get(onboardingKey('u1'))).toBe('1');
-  });
-  it('unreadable storage does not trap anyone in the introduction', async () => {
-    const broken = { getItem: () => { throw new Error('x'); }, setItem: () => { throw new Error('x'); } };
-    expect(await readOnboardingSeen(broken, 'u1')).toBe(true);
-    await expect(markOnboardingSeen(broken, 'u1')).resolves.toBeUndefined();
+  it('recognises the invitation route', () => {
+    expect(isInviteRoute('/join/abc')).toBe(true);
+    expect(isInviteRoute('/join')).toBe(true);
+    expect(isInviteRoute('/joined')).toBe(false);
+    expect(isInviteRoute('/')).toBe(false);
+    expect(isInviteRoute(null)).toBe(false);
   });
 });

@@ -78,7 +78,7 @@ function BottomItem({ item, active, onPress }: { item: (typeof NAV_ITEMS)[number
         </View>
       ) : (
         <>
-          <Icon name={ICON[item.key as Exclude<NavKey, 'create'>]} color={color} size={24} />
+          {item.key === 'profile' ? <ProfileNavIcon active={active} color={color} /> : <Icon name={ICON[item.key as Exclude<NavKey, 'create'>]} color={color} size={24} />}
           <AppText variant="small" style={{ fontSize: 11, lineHeight: 14, fontWeight: active ? '700' : '600', color, fontFamily: fontFamily.body }}>
             {item.label}
           </AppText>
@@ -87,6 +87,22 @@ function BottomItem({ item, active, onPress }: { item: (typeof NAV_ITEMS)[number
         </>
       )}
     </Pressable>
+  );
+}
+
+/**
+ * The Profile item's icon on the phone: the person's own photo when they have uploaded one (inside a ring when the item is active), otherwise the
+ * usual user icon. It updates the moment the photo is added, changed or removed (the photo query is refreshed by the upload).
+ */
+function ProfileNavIcon({ active, color }: { active: boolean; color: string }) {
+  const { colors } = useTheme();
+  const { data: profile } = useProfile();
+  const mine = useMyAvatarPath();
+  if (!mine.data) return <Icon name="user" color={color} size={24} />;
+  return (
+    <View testID="nav-avatar" style={{ width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: active ? colors.primaryText : colors.border, alignItems: 'center', justifyContent: 'center' }}>
+      <AvatarImage name={profile?.displayName} path={mine.data} size={22} />
+    </View>
   );
 }
 

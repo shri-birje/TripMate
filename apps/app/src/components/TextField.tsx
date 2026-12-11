@@ -26,6 +26,7 @@ interface Props
     | 'onSelectionChange'
     | 'inputMode'
     | 'autoFocus'
+    | 'onKeyPress'
   > {
   /** Lets a screen focus the field itself (for example Search, which must open the keyboard at once). */
   inputRef?: Ref<ComponentRef<typeof TextInput>>;
@@ -38,9 +39,11 @@ interface Props
   /** Password field: hides the text and adds a Show/Hide button. */
   secret?: boolean;
   testID?: string;
+  /** Called when the field loses focus (after the field's own focus-ring handling). */
+  onBlurField?: () => void;
 }
 
-export function TextField({ label, error, helper, placeholder, secret = false, testID, trailing, inputRef, ...input }: Props) {
+export function TextField({ label, error, helper, placeholder, secret = false, testID, trailing, inputRef, onBlurField, ...input }: Props) {
   const { colors } = useTheme();
   const [revealed, setRevealed] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -80,6 +83,7 @@ export function TextField({ label, error, helper, placeholder, secret = false, t
           onBlur={() => {
             setFocused(false);
             reportFieldBlur();
+            onBlurField?.();
           }}
           style={{
             flex: 1,

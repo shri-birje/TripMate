@@ -76,10 +76,10 @@ export async function updateProfileDetails(client: ProfilesClient, userId: strin
   return runUpdate(client, userId, profileDetailsToRow(v.data));
 }
 
-/** Saves the theme choice (light / dark / system) to the account so it follows the user to other devices. */
+/** Saves the theme choice (light / dark) to the account so it follows the user to other devices. */
 export async function updateThemePreference(client: ProfilesClient, userId: string, theme: ThemePreference): Promise<Profile> {
   if (!(THEME_PREFERENCES as readonly string[]).includes(theme)) {
-    throw new ProfileError('invalid', 'Choose Light, Dark or System.');
+    throw new ProfileError('invalid', 'Choose Light or Dark.');
   }
   return runUpdate(client, userId, { theme_preference: theme });
 }
@@ -95,4 +95,23 @@ async function runUpdate(client: ProfilesClient, userId: string, values: Record<
   // No row came back: the database hid the row from us (not ours) or it does not exist.
   if (!reply.data) throw new ProfileError('not_found', "We couldn't save your changes. Try signing out and back in.");
   return profileFromRow(reply.data);
+}
+
+/** The slice of Supabase's client used to record the introduction as finished (a separate, tiny interface so tests can fake it). */
+export interface OnboardingClient {
+  rpc(fn: 'complete_onboarding'): PromiseLike<{ data: unknown; error: PgError | null }>;
+}
+
+/**
+ * Records on the ACCOUNT that the introduction was finished or skipped (the database function is idempotent and only ever acts for the caller).
+ * Returns true when the server confirmed. A failure (offline, or a database that has not had the onboarding update yet) never throws: it returns
+ * false, the caller simply hides the introduction for the rest of this session, and nothing breaks.
+ */
+export async function completeOnboarding(client: OnboardingClient): Promise<boolean> {
+  try {
+    const reply = await client.rpc('complete_onboarding');
+    return !reply.error;
+  } catch {
+    return false;
+  }
 }

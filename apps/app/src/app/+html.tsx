@@ -21,12 +21,12 @@ const CSS = [
 ].join('\n');
 
 /**
- * Runs before first paint: reads the saved appearance (same key as theme/scheme.ts; missing or invalid = system), resolves System with
- * prefers-color-scheme, and sets data-theme + the page background so there is no flash. Backgrounds match tokens.ts (light #F5F4EF, dark #121212).
- * The React ThemeProvider then takes over and keeps following the browser setting live.
+ * Runs before first paint: reads the saved appearance (same key as theme/scheme.ts) and sets data-theme + the page background so there is
+ * no flash. Missing or invalid = Light. Only the retired "system" value from an older version follows prefers-color-scheme (once: the React
+ * ThemeProvider then saves it as an explicit Light or Dark). Backgrounds match tokens.ts (light #F5F4EF, dark #121212).
  */
 const THEME_SCRIPT = `(function(){try{var p=null;try{p=localStorage.getItem('tripmate.theme-preference')}catch(e){}
-var d=p==='dark'||((p!=='light')&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);
+var d=p==='dark'||(p==='system'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);
 var t=d?'dark':'light',h=document.documentElement;h.setAttribute('data-theme',t);h.style.colorScheme=t;h.style.backgroundColor=d?'#121212':'#F5F4EF'}catch(e){}})();`;
 
 const DESCRIPTION =
@@ -47,6 +47,7 @@ export default function Root({ children }: PropsWithChildren) {
         <meta name="description" content={DESCRIPTION} />
         <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F5F4EF" />
         <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121212" />
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <meta property="og:type" content="website" />
         <meta property="og:site_name" content="TripMate" />
         <meta property="og:title" content={SHARE_TITLE} />

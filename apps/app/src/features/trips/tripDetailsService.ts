@@ -38,7 +38,7 @@ export interface TripDetailsClient {
 
 /** Exactly what is asked of the trips table. Nothing else is ever requested (the people come from list_trip_members). */
 export const TRIP_DETAILS_COLUMNS =
-  'id, name, destination, start_date, end_date, description, budget_minor, currency, cover_image_path, cover_key, status, created_by, created_at, updated_at, version';
+  'id, name, destination, start_date, end_date, description, budget_minor, currency, cover_image_path, cover_key, destination_address, destination_lat, destination_lng, status, created_by, created_at, updated_at, version';
 
 export type TripDetailsErrorKind = 'unavailable' | 'network' | 'setup' | 'unknown';
 

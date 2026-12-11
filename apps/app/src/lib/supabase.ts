@@ -4,6 +4,7 @@ import { AppState, Platform } from 'react-native';
 import { publicEnv } from './env';
 import { sessionStorage } from './sessionStorage';
 import { readSupabaseConfig } from './supabaseConfig';
+import { withRequestTimeout } from './timeoutFetch';
 
 /**
  * The one Supabase client for the whole app. It uses the PUBLISHABLE key only.
@@ -16,6 +17,8 @@ export const supabaseConfigError: string | null = config.ok ? null : config.mess
 
 export const supabase: SupabaseClient | null = config.ok
   ? createClient(config.url, config.key, {
+      // every request ends: a hung connection becomes an ordinary network failure instead of an endless spinner
+      global: { fetch: withRequestTimeout((input, init) => fetch(input, init)) },
       auth: {
         storage: sessionStorage,
         persistSession: true, // stay signed in after closing the app

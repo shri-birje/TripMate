@@ -12,6 +12,7 @@ import { useUserId } from '../auth/AuthProvider';
 import { PaymentsToConfirmCard, RecordRepaymentCard } from './PaymentsSection';
 import { usePaymentsToConfirm } from './repaymentApi';
 import { RepaymentCard } from './RepaymentCard';
+import { RowsSkeleton } from '../../components/skeletons';
 
 const EMPTY: Record<RepaymentState, string> = {
   pending: 'No payments are waiting to be confirmed.',
@@ -74,9 +75,7 @@ export function RepaymentsTab({ details, initialFilter }: { details: TripDetails
         />
 
         {loading && (
-          <AppText tone="secondary" testID="repayment-history-card-loading">
-            Loading payments…
-          </AppText>
+          <RowsSkeleton testID="repayment-history-card-loading" rows={3} label="Loading payments" />
         )}
         {failed && !ready && (
           <View style={{ gap: spacing.sm }}>

@@ -16,6 +16,7 @@ import { TripScope } from '../../../../../../features/trips/TripScope';
 import { formatMoney } from '../../../../../../lib/format';
 import { SurfaceContext } from '../../../../../../components/Surface';
 import { radius, spacing } from '../../../../../../theme/tokens';
+import { CardSkeleton } from '../../../../../../components/skeletons';
 
 const NOTICES: Record<string, string> = { saved: 'Expense saved.' };
 
@@ -45,9 +46,7 @@ function DetailBody({ details, expenseId, reload, notice }: { details: TripDetai
 
   if (expense.isPending) {
     return (
-      <AppText tone="secondary" testID="expense-loading">
-        Loading expense…
-      </AppText>
+      <CardSkeleton testID="expense-loading" label="Loading the expense" lines={4} />
     );
   }
   if (expense.error && !expense.data) {

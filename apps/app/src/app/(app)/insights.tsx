@@ -16,6 +16,7 @@ import { useAccountInsights } from '../../features/trips/accountInsightsApi';
 import { DateField } from '../../features/trips/DateField';
 import { BarsCard, DonutCard, TwoUp } from '../../features/trips/InsightsTab';
 import { WRAPS } from '../../features/trips/RepaymentParts';
+import { InsightsSkeleton } from '../../components/skeletons';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const monthLabel = (ym: string) => `${MONTHS[Number(ym.slice(5, 7)) - 1] ?? ym.slice(5, 7)} ${ym.slice(0, 4)}`;
@@ -43,7 +44,7 @@ export default function AccountInsightsScreen() {
   const customIncomplete = period === 'custom' && !range.ok;
 
   return (
-    <Screen>
+    <Screen live={false}>
       <View style={{ marginTop: spacing.sm, gap: spacing.xs }}>
         <AppText variant="title">Insights</AppText>
         <AppText variant="small" tone="secondary" testID="account-insights-definition">
@@ -102,9 +103,7 @@ export default function AccountInsightsScreen() {
         </Card>
       ) : !state.coverage.complete ? (
         state.loading ? (
-          <AppText tone="secondary" testID="account-insights-loading">
-            Loading your spending…
-          </AppText>
+          <InsightsSkeleton testID="account-insights-loading" />
         ) : (
           <Card>
             <Banner kind="error" testID="account-insights-incomplete">
@@ -114,9 +113,7 @@ export default function AccountInsightsScreen() {
           </Card>
         )
       ) : state.loading || !state.result ? (
-        <AppText tone="secondary" testID="account-insights-loading">
-          Loading your spending…
-        </AppText>
+        <InsightsSkeleton testID="account-insights-loading" />
       ) : state.result.currencies.length === 0 ? (
         <Card>
           <AppText variant="heading" testID="account-insights-empty-title">

@@ -34,6 +34,7 @@ import { SettlementPlanCard } from '../../../../../features/trips/SettlementPlan
 import { TripScope } from '../../../../../features/trips/TripScope';
 import { formatMoney } from '../../../../../lib/format';
 import { spacing } from '../../../../../theme/tokens';
+import { RowsSkeleton } from '../../../../../components/skeletons';
 
 type Tab = 'list' | 'balances' | 'repayments' | 'insights' | 'budget';
 
@@ -139,9 +140,7 @@ function ExpensesBody({ details, reload, notice, initialTab, initialFilter }: { 
             </AppText>
           )}
           {expenses.isPending && (
-            <AppText tone="secondary" testID="expenses-loading">
-              Loading expenses…
-            </AppText>
+            <RowsSkeleton testID="expenses-loading" rows={5} label="Loading expenses" />
           )}
           {expenses.error && !expenses.data && (
             <Card>
@@ -313,9 +312,7 @@ function BalancesBody({ details, reload }: { details: TripDetails; reload: () =>
 
   if (balances.isPending) {
     return (
-      <AppText tone="secondary" testID="balances-loading">
-        Loading balances…
-      </AppText>
+      <RowsSkeleton testID="balances-loading" rows={4} label="Loading balances" />
     );
   }
   if (balances.error && !balances.data) {

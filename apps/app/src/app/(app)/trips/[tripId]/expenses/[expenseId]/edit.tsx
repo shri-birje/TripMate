@@ -10,6 +10,7 @@ import { ExpenseForm } from '../../../../../../features/trips/ExpenseForm';
 import { useExpense, useExpenseCategories, useUpdateExpense } from '../../../../../../features/trips/expenseApi';
 import { useTripKind } from '../../../../../../features/trips/tripKindApi';
 import { TripScope } from '../../../../../../features/trips/TripScope';
+import { CardSkeleton } from '../../../../../../components/skeletons';
 
 /**
  * Edit an expense (an administrator, or the person who added it; never on an archived trip or a deleted expense).
@@ -41,9 +42,7 @@ function EditBody({ details, expenseId }: { details: TripDetails; expenseId: str
   const categories = useExpenseCategories();
   if (expense.isPending || categories.isPending) {
     return (
-      <AppText tone="secondary" testID="expense-edit-loading">
-        Loading expense…
-      </AppText>
+      <CardSkeleton testID="expense-edit-loading" label="Loading the expense" lines={5} />
     );
   }
   if (expense.error && !expense.data) {

@@ -1,3 +1,4 @@
+import { RATE_LIMITED_MESSAGE, isRateLimited } from '../../lib/rateLimit';
 import {
   MAX_ACTIVE_PEOPLE,
   NAME_TAKEN_MESSAGE,
@@ -97,6 +98,7 @@ function toError(error: PgError, fn?: MemberFunction): TripMemberError {
   const code = error.code ?? '';
   const text = error.message ?? '';
   const E = (kind: TripMemberErrorKind, message: string) => new TripMemberError(kind, message);
+  if (isRateLimited(error)) return E('unknown', RATE_LIMITED_MESSAGE);
   if (text.includes('trip_not_found')) return E('unavailable', UNAVAILABLE_MESSAGE);
   if (text.includes('not_admin')) return E('not_admin', MEMBER_MESSAGES.not_admin);
   if (text.includes('trip_archived')) return E('archived', MEMBER_MESSAGES.archived);

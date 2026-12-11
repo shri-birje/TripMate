@@ -1,32 +1,35 @@
-import { isThemePreference, type ThemePreference } from '@tripmate/core';
+import { LEGACY_THEME_PREFERENCE, isThemePreference, type ThemePreference } from '@tripmate/core';
 
 /** What is actually painted. */
 export type Scheme = 'light' | 'dark';
 
-/** What a person can choose. `system` follows the phone/browser setting live. */
+/** What a person can choose, and what is painted: Light or Dark. (There is no "System" option any more.) */
 export type Preference = ThemePreference;
 
-/** New users with no stored choice follow the device. */
-export const DEFAULT_PREFERENCE: Preference = 'system';
+/** A device with no stored choice starts Light. */
+export const DEFAULT_PREFERENCE: Preference = 'light';
 
 /** Reads any stored/account value as a choice, or null when unusable. */
 export function parsePreference(value: unknown): Preference | null {
   return isThemePreference(value) ? value : null;
 }
 
-/** Turns a choice plus the device setting into Light or Dark. An unknown device setting means Light. */
-export function resolveScheme(preference: Preference, systemScheme?: string | null): Scheme {
-  if (preference === 'system') return systemScheme === 'dark' ? 'dark' : 'light';
-  return preference;
+/**
+ * Reads a saved value, including one written by an older version. The retired "system" becomes the device's CURRENT Light or Dark once
+ * (and is then saved as that explicit choice, see loadDevicePreference). Anything else that is not Light or Dark is unusable (null).
+ */
+export function normalizeStoredPreference(value: unknown, deviceScheme?: string | null): Preference | null {
+  if (value === LEGACY_THEME_PREFERENCE) return deviceScheme === 'dark' ? 'dark' : 'light';
+  return parsePreference(value);
 }
 
 /**
  * The account value to adopt on a device that has no choice of its own. The database column defaults to 'light' for every new
- * profile, so 'light' cannot be told apart from a real choice and is NOT adopted (the device then follows System). 'dark' and
- * 'system' are only ever stored by an explicit pick, so they are adopted.
+ * profile, so 'light' cannot be told apart from a real choice and is NOT adopted (the device then starts Light anyway). Only 'dark' is
+ * ever stored by an explicit pick, so it is adopted.
  */
 export function adoptableAccountPreference(value: unknown): Preference | null {
-  return value === 'dark' || value === 'system' ? value : null;
+  return value === 'dark' ? 'dark' : null;
 }
 
 // ---- remembering the choice on this device ---------------------------------
@@ -38,10 +41,16 @@ export interface SimpleStore {
   setItem(key: string, value: string): Promise<void>;
 }
 
-/** Reads the choice saved on this device; null when there is none (first visit, corrupt value, broken storage). */
-export async function loadDevicePreference(store: SimpleStore): Promise<Preference | null> {
+/**
+ * Reads the choice saved on this device; null when there is none (first visit, corrupt value, broken storage). A value saved by an older
+ * version as "system" is turned into the device's current Light or Dark and saved again as that explicit choice, once.
+ */
+export async function loadDevicePreference(store: SimpleStore, deviceScheme?: string | null): Promise<Preference | null> {
   try {
-    return parsePreference(await store.getItem(THEME_STORAGE_KEY));
+    const raw = await store.getItem(THEME_STORAGE_KEY);
+    const pref = normalizeStoredPreference(raw, deviceScheme);
+    if (pref && raw === LEGACY_THEME_PREFERENCE) await saveDevicePreference(store, pref);
+    return pref;
   } catch {
     return null;
   }

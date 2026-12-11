@@ -1,4 +1,4 @@
-import { Link, useRouter } from 'expo-router';
+import { Link, useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { PASSWORD_MIN, SignUpSchema, validate } from '@tripmate/core';
@@ -19,8 +19,9 @@ import { spacing } from '../../theme/tokens';
 export default function SignUpScreen() {
   const { signUp } = useAuth();
   const router = useRouter();
+  const { email: emailParam } = useLocalSearchParams<{ email?: string }>();
   const [displayName, setDisplayName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(typeof emailParam === 'string' ? emailParam : ''); // carried over from the sign-in screen
   const [password, setPassword] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -68,10 +69,13 @@ export default function SignUpScreen() {
       <AuthShell title="Check your email" subtitle="One more step to finish creating your account.">
         <Card>
           <Banner kind="success" testID="confirm-sent">
-            Almost there! We sent a confirmation link.
+            Almost there! Check your inbox.
           </Banner>
           <AppText>
-            If {confirmationSentTo} can be used for a new account, a confirmation email is on its way. Open the link in it, then sign in.
+            {`If ${confirmationSentTo} can be used for a new account, a confirmation email is on its way. Open the link in it, then sign in.`}
+          </AppText>
+          <AppText variant="small" tone="secondary" testID="existing-account-hint">
+            Already have an account with this email? Sign in instead, or reset your password if you have forgotten it.
           </AppText>
           <AppText variant="small" tone="secondary">
             Nothing arrived? Check your spam folder, wait a few minutes, or try again.
@@ -79,7 +83,8 @@ export default function SignUpScreen() {
           <AppText variant="small" tone="secondary">
             Signed up with Google for this address before? Use Continue with Google on the sign-in screen instead. No confirmation email is needed.
           </AppText>
-          <Button label="Go to sign in" onPress={() => router.replace('/sign-in')} />
+          <Button testID="sign-in-instead" label="Sign in instead" onPress={() => router.replace(`/sign-in?email=${encodeURIComponent(confirmationSentTo)}`)} />
+          <Button testID="forgot-instead" variant="secondary" label="Forgot password?" onPress={() => router.replace(`/forgot-password?email=${encodeURIComponent(confirmationSentTo)}`)} />
         </Card>
       </AuthShell>
     );
@@ -134,7 +139,7 @@ export default function SignUpScreen() {
 
       <View style={{ flexDirection: 'row', justifyContent: 'center', gap: spacing.xs }}>
         <AppText tone="secondary">Already have an account?</AppText>
-        <Link href="/sign-in" accessibilityRole="link">
+        <Link href={`/sign-in?email=${encodeURIComponent(email.trim())}`} accessibilityRole="link" testID="to-sign-in">
           <AppText tone="brand" style={{ fontWeight: '600' }}>
             Sign in
           </AppText>

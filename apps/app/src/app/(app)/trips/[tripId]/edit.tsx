@@ -1,20 +1,25 @@
 import { Link, useLocalSearchParams, useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
 import { View, useWindowDimensions } from 'react-native';
-import { CURRENCY_LOCKED_MESSAGE, isTripAdmin, tripToFormValues, type TripDetails, type TripFormValues } from '@tripmate/core';
+import { CURRENCY_LOCKED_MESSAGE, isTripAdmin, tripToFormValues, type DestinationPlace, type Trip, type TripDetails, type TripFormValues } from '@tripmate/core';
 import { AppText } from '../../../../components/AppText';
 import { Banner } from '../../../../components/Banner';
 import { Button } from '../../../../components/Button';
 import { Card } from '../../../../components/Card';
 import { Screen } from '../../../../components/Screen';
 import { useUserId } from '../../../../features/auth/AuthProvider';
-import { sceneFor } from '../../../../components/TripScene';
 import { CurrencyPicker } from '../../../../features/trips/CurrencyPicker';
 import { TripFormFields } from '../../../../features/trips/TripFormFields';
 import { useTripDetails } from '../../../../features/trips/tripDetailsApi';
 import { useUpdateTrip } from '../../../../features/trips/tripEditApi';
 import { TripEditError } from '../../../../features/trips/tripEditService';
 import { spacing } from '../../../../theme/tokens';
+import { CardSkeleton } from '../../../../components/skeletons';
+
+/** The trip's stored destination place, or null when its destination was free-typed. */
+function placeOf(t: Trip): DestinationPlace | null {
+  return t.destinationLat !== null && t.destinationLng !== null ? { address: t.destinationAddress, lat: t.destinationLat, lng: t.destinationLng } : null;
+}
 
 /**
  * Edit a trip (administrators only; archived trips are read-only).
@@ -44,9 +49,7 @@ export default function EditTripScreen() {
       </View>
 
       {isPending && (
-        <AppText tone="secondary" testID="edit-loading">
-          Loading trip…
-        </AppText>
+        <CardSkeleton testID="edit-loading" label="Loading the trip" lines={5} />
       )}
 
       {error && !data && error.kind === 'unavailable' && (
@@ -88,11 +91,15 @@ function EditSection({ details, refetchDetails }: { details: TripDetails; refetc
   const [values, setValues] = useState<TripFormValues>(base.values);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
-  const [coverKey, setCoverKey] = useState<string | null>(trip.coverKey);
   const [conflict, setConflict] = useState(false);
+  // Set when the changes were saved but the server could not store the chosen place yet (the form is replaced by this notice: it must not be saved twice).
+  const [placeNotice, setPlaceNotice] = useState<string | null>(null);
+  // The chosen destination place (null = free-typed). Editing the destination text clears it until a suggestion is chosen again.
+  const [placeBase, setPlaceBase] = useState<DestinationPlace | null>(() => placeOf(trip));
+  const [place, setPlace] = useState<DestinationPlace | null>(placeBase);
 
-  const coverChanged = coverKey !== trip.coverKey;
-  const dirty = JSON.stringify(values) !== JSON.stringify(base.values) || coverChanged;
+  const placeChanged = JSON.stringify(place) !== JSON.stringify(placeBase);
+  const dirty = JSON.stringify(values) !== JSON.stringify(base.values) || placeChanged;
   const backToTrip = () => router.replace(`/trips/${trip.id}`);
 
   if (trip.status === 'archived') {
@@ -124,8 +131,9 @@ function EditSection({ details, refetchDetails }: { details: TripDetails; refetc
     setFormError(null);
     setConflict(false);
     try {
-      await update.mutateAsync({ tripId: trip.id, expectedVersion: base.version, currency: trip.currency, form: values, ...(coverChanged ? { coverKey } : {}) });
-      backToTrip(); // the trip page shows the new details
+      const saved = await update.mutateAsync({ tripId: trip.id, expectedVersion: base.version, currency: trip.currency, form: values, ...(placeChanged ? { place } : {}) });
+      if (saved.placeNotice) setPlaceNotice(saved.placeNotice);
+      else backToTrip(); // the trip page shows the new details
     } catch (e) {
       if (e instanceof TripEditError) {
         setFieldErrors(e.fieldErrors ?? {});
@@ -147,9 +155,22 @@ function EditSection({ details, refetchDetails }: { details: TripDetails; refetc
     const fresh = { version: latest.trip.version, values: tripToFormValues(latest.trip) };
     setBase(fresh);
     setValues(fresh.values);
+    setPlaceBase(placeOf(latest.trip));
+    setPlace(placeOf(latest.trip));
     setFieldErrors({});
     setFormError(null);
     setConflict(false);
+  }
+
+  if (placeNotice) {
+    return (
+      <Card>
+        <Banner kind="info" testID="place-notice">
+          {placeNotice}
+        </Banner>
+        <Button testID="place-notice-continue" label="Continue" onPress={backToTrip} />
+      </Card>
+    );
   }
 
   return (
@@ -165,7 +186,7 @@ function EditSection({ details, refetchDetails }: { details: TripDetails; refetc
         onChange={(field, value) => setValues((v) => ({ ...v, [field]: value }))}
         errors={fieldErrors}
         currency={trip.currency}
-        cover={{ value: coverKey, onChange: setCoverKey, seed: trip.id, scene: sceneFor(trip.id, `${trip.destination} ${trip.name}`) }}
+        place={{ value: place, onChange: setPlace }}
       />
       {/* Locked: update_trip cannot change a currency and a table trigger refuses it (docs/CURRENCY_PROPOSAL.md). */}
       <CurrencyPicker label="Trip currency" testID="edit-currency" value={trip.currency} onChange={() => undefined} disabled helper={CURRENCY_LOCKED_MESSAGE} />

@@ -4,9 +4,11 @@ import { supabase } from '../../lib/supabase';
 import { useUserId } from '../auth/AuthProvider';
 import {
   ProfileError,
+  completeOnboarding,
   fetchProfile,
   updateProfileDetails,
   updateThemePreference,
+  type OnboardingClient,
   type ProfilesClient,
 } from './profileService';
 
@@ -50,4 +52,16 @@ export function useUpdateTheme() {
     mutationFn: (theme) => updateThemePreference(client!, userId!, theme),
     onSuccess: (profile) => queryClient.setQueryData(profileKey(userId), profile),
   });
+}
+
+const onboardingClient = supabase as unknown as OnboardingClient | null;
+
+/** Marks the introduction as finished on the account and updates the cached profile so it is not shown again (also when the server could not be reached: not again this session). */
+export function useCompleteOnboarding() {
+  const userId = useUserId();
+  const queryClient = useQueryClient();
+  return async () => {
+    queryClient.setQueryData<Profile>(profileKey(userId), (p) => (p ? { ...p, onboardingPending: false } : p));
+    if (onboardingClient) await completeOnboarding(onboardingClient);
+  };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProfileRow } from '@tripmate/core';
-import { ProfileError, fetchProfile, updateProfileDetails, updateThemePreference, type ProfilesClient } from './profileService';
+import { ProfileError, completeOnboarding, fetchProfile, updateProfileDetails, updateThemePreference, type ProfilesClient } from './profileService';
 
 const row: ProfileRow = {
   id: 'user-1',
@@ -119,15 +119,16 @@ describe('updateProfileDetails', () => {
 });
 
 describe('updateThemePreference', () => {
-  it.each(['light', 'dark', 'system'] as const)('saves %s and only that column', async (theme) => {
+  it.each(['light', 'dark'] as const)('saves %s and only that column', async (theme) => {
     const { client, log } = fakeClient({ data: { ...row, theme_preference: theme }, error: null });
     const p = await updateThemePreference(client, 'user-1', theme);
     expect(log[0]).toMatchObject({ op: 'update', values: { theme_preference: theme }, val: 'user-1' });
     expect(p.themePreference).toBe(theme);
   });
 
-  it('rejects an unknown theme without calling the database', async () => {
+  it('rejects the retired "system" and any unknown theme without calling the database', async () => {
     const { client, log } = fakeClient({ data: row, error: null });
+    await expect(updateThemePreference(client, 'u', 'system' as never)).rejects.toMatchObject({ kind: 'invalid' });
     await expect(updateThemePreference(client, 'u', 'neon' as never)).rejects.toMatchObject({ kind: 'invalid' });
     expect(log).toHaveLength(0);
   });
@@ -135,5 +136,30 @@ describe('updateThemePreference', () => {
   it('surfaces a failed save so the app can say "saved on this device only"', async () => {
     const { client } = fakeClient({ data: null, error: { message: 'Failed to fetch' } });
     await expect(updateThemePreference(client, 'u', 'dark')).rejects.toMatchObject({ kind: 'network' });
+  });
+});
+
+describe('completeOnboarding', () => {
+  it('calls the database function and reports success', async () => {
+    const calls: string[] = [];
+    expect(await completeOnboarding({ rpc: (fn) => { calls.push(fn); return Promise.resolve({ data: '2026-12-10T10:00:00Z', error: null }); } })).toBe(true);
+    expect(calls).toEqual(['complete_onboarding']);
+  });
+  it('never throws: an error reply or a dropped connection is just "not recorded"', async () => {
+    expect(await completeOnboarding({ rpc: () => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'not found' } }) })).toBe(false);
+    expect(await completeOnboarding({ rpc: () => Promise.reject(new Error('Failed to fetch')) })).toBe(false);
+  });
+});
+
+describe('fetchProfile and the onboarding column', () => {
+  const clientWith = (data: Record<string, unknown>) =>
+    ({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data, error: null }) }) }) }) }) as never;
+  const base = { id: 'u1', display_name: 'Asha', upi_id: null, avatar_path: null, preferred_currency: 'INR', theme_preference: 'light', created_at: 'x', updated_at: 'x' };
+  it('a database without the column is not pending (the app never shows the introduction and never breaks)', async () => {
+    expect((await fetchProfile(clientWith(base), 'u1')).onboardingPending).toBe(false);
+  });
+  it('NULL is pending; a timestamp is done', async () => {
+    expect((await fetchProfile(clientWith({ ...base, onboarding_completed_at: null }), 'u1')).onboardingPending).toBe(true);
+    expect((await fetchProfile(clientWith({ ...base, onboarding_completed_at: '2026-12-10T00:00:00Z' }), 'u1')).onboardingPending).toBe(false);
   });
 });

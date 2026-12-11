@@ -9,6 +9,7 @@ import { Card } from '../../components/Card';
 import { Screen } from '../../components/Screen';
 import { spacing } from '../../theme/tokens';
 import { useTripDetails } from './tripDetailsApi';
+import { TripHeaderSkeleton } from '../../components/skeletons';
 
 interface Props {
   tripId: string;
@@ -42,9 +43,7 @@ export function TripScope({ tripId, backHref, backLabel, title, children }: Prop
       </View>
 
       {isPending && (
-        <AppText tone="secondary" testID="scope-loading">
-          Loading trip…
-        </AppText>
+        <TripHeaderSkeleton testID="scope-loading" />
       )}
 
       {error && !data && error.kind === 'unavailable' && (

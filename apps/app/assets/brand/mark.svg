@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="196 250 632 570" width="632" height="570"><defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#16342A"/><stop offset="1" stop-color="#0E1C2A"/></linearGradient>
+  <radialGradient id="glow" cx="0.3" cy="0.2" r="0.8"><stop offset="0" stop-color="#2E6B58" stop-opacity="0.55"/><stop offset="1" stop-color="#2E6B58" stop-opacity="0"/></radialGradient>
+  <linearGradient id="case" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="#5E9B7D"/><stop offset="1" stop-color="#315A46"/></linearGradient>
+  <linearGradient id="strap" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#27493A"/><stop offset="1" stop-color="#1F3A2E"/></linearGradient>
+  <linearGradient id="pin" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#F6C98A"/><stop offset="1" stop-color="#E08F5C"/></linearGradient>
+  <linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#D5E6E0"/></linearGradient>
+  <linearGradient id="teal" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7FD6CB"/><stop offset="1" stop-color="#2E9C93"/></linearGradient>
+</defs><path d="M408 380V318Q408 276 450 276H574Q616 276 616 318V380" fill="none" stroke="#9FD8CC" stroke-width="38" stroke-linecap="round"/><rect x="222" y="372" width="580" height="420" rx="96" fill="url(#case)"/><path d="M222 468A96 96 0 0 1 318 372H706A96 96 0 0 1 802 468Z" fill="#fff" opacity="0.10"/><path d="M512 330C447 330 396 381 396 445C396 530 512 640 512 640C512 640 628 530 628 445C628 381 577 330 512 330Z" transform="translate(0 40) scale(1)" fill="url(#pin)"/><circle cx="512" cy="486" r="44" fill="#1F3A2E"/></svg>

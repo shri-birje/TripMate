@@ -1,14 +1,13 @@
 import { Link, useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
 import { View, useWindowDimensions } from 'react-native';
-import { defaultTripCurrency, type TripFormValues } from '@tripmate/core';
+import { defaultTripCurrency, type DestinationPlace, type TripFormValues } from '@tripmate/core';
 import { AppText } from '../../../components/AppText';
 import { Banner } from '../../../components/Banner';
 import { Button } from '../../../components/Button';
 import { Card } from '../../../components/Card';
 import { Screen } from '../../../components/Screen';
 import { useProfile } from '../../../features/profile/profileApi';
-import { sceneFor } from '../../../components/TripScene';
 import { CurrencyPicker } from '../../../features/trips/CurrencyPicker';
 import { TripFormFields } from '../../../features/trips/TripFormFields';
 import { useCreateTrip } from '../../../features/trips/tripApi';
@@ -37,8 +36,10 @@ export default function NewTripScreen() {
   const currency = defaultTripCurrency(profile?.preferredCurrency, currencyChoice);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [coverKey, setCoverKey] = useState<string | null>(null);
+  const [place, setPlace] = useState<DestinationPlace | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  // Set when the trip was created but the server could not store the chosen place yet (the form is then replaced by this notice, so it cannot be submitted twice).
+  const [placeNotice, setPlaceNotice] = useState<string | null>(null);
 
   // The six shared fields are drawn by <TripFormFields>; this maps each one back to its own state.
   const values: TripFormValues = { name, destination, startDate, endDate, description, budget };
@@ -52,8 +53,9 @@ export default function NewTripScreen() {
     setFieldErrors({});
     setFormError(null);
     try {
-      await create.mutateAsync({ name, destination, startDate, endDate, description, budget, currency, ...(coverKey !== null ? { coverKey } : {}) });
-      router.replace('/'); // back to Home, where the new trip now appears
+      const saved = await create.mutateAsync({ name, destination, startDate, endDate, description, budget, currency, ...(place ? { destinationAddress: place.address, destinationLat: place.lat, destinationLng: place.lng } : {}) });
+      if (saved.placeNotice) setPlaceNotice(saved.placeNotice);
+      else router.replace('/'); // back to Home, where the new trip now appears
     } catch (e) {
       if (e instanceof TripError) {
         setFieldErrors(e.fieldErrors ?? {});
@@ -64,6 +66,17 @@ export default function NewTripScreen() {
     } finally {
       submitting.current = false;
     }
+  }
+
+  if (placeNotice) {
+    return (
+      <Screen>
+        <Banner kind="info" testID="place-notice">
+          {placeNotice}
+        </Banner>
+        <Button testID="place-notice-continue" label="Continue" onPress={() => router.replace('/')} />
+      </Screen>
+    );
   }
 
   return (
@@ -84,7 +97,7 @@ export default function NewTripScreen() {
             {formError}
           </Banner>
         )}
-        <TripFormFields values={values} onChange={(field, value) => setters[field](value)} errors={fieldErrors} currency={currency} cover={{ value: coverKey, onChange: setCoverKey, seed: name || 'new', scene: sceneFor('new', `${destination} ${name}`) }} />
+        <TripFormFields values={values} onChange={(field, value) => setters[field](value)} errors={fieldErrors} currency={currency} place={{ value: place, onChange: setPlace }} />
         <CurrencyPicker label="Trip currency" testID="trip-currency" value={currency} onChange={setCurrencyChoice} defaultCode={profileCurrency} helper="Defaults to your Profile currency. Amounts in this trip all use it." />
         {fieldErrors.currency && (
           <AppText variant="small" tone="error">

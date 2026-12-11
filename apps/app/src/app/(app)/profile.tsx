@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { defaultTripCurrency, isSupportedCurrency, type CurrencyCode, type Profile } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
@@ -16,6 +16,7 @@ import { PhotoControls } from '../../features/profile/PhotoControls';
 import { ProfileError } from '../../features/profile/profileService';
 import { spacing } from '../../theme/tokens';
 import { Row, Section } from '../../features/profile/SettingsGroup';
+import { ProfileSkeleton } from '../../components/skeletons';
 
 interface Form {
   displayName: string;
@@ -93,12 +94,12 @@ export default function ProfileScreen() {
         </View>
       )}
 
-      {isPending && <AppText tone="secondary" testID="profile-loading">Loading your profile…</AppText>}
+      {isPending && <ProfileSkeleton testID="profile-loading" />}
 
       {error && !profile && (
         <Card>
           <Banner kind="error" testID="profile-error">{error.message}</Banner>
-          <Button label="Try again" variant="secondary" onPress={() => void refetch()} />
+          <Button testID="profile-retry" label="Try again" variant="secondary" onPress={() => void refetch()} />
         </Card>
       )}
 
@@ -141,9 +142,12 @@ export default function ProfileScreen() {
         </Section>
       )}
 
-      <Section title="Account">
-        <Row testID="open-settings" label="Settings" detail="Appearance, privacy and data, help, sign out" onPress={() => router.push('/settings')} />
-      </Section>
+      {/* Website: Settings is reached from here. Phone and tablet app: Home, three-dot menu, Settings (no duplicate entry on this page). */}
+      {Platform.OS === 'web' && (
+        <Section title="Account">
+          <Row testID="open-settings" label="Settings" detail="Appearance, privacy and data, help, sign out" onPress={() => router.push('/settings')} />
+        </Section>
+      )}
     </Screen>
   );
 }

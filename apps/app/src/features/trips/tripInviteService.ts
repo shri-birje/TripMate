@@ -1,3 +1,4 @@
+import { RATE_LIMITED_MESSAGE, isRateLimited } from '../../lib/rateLimit';
 import {
   createInviteRpcArgs,
   decideJoinRequestRpcArgs,
@@ -119,6 +120,7 @@ function toError(error: PgError, fn?: InviteFunction): TripInviteError {
   const code = error.code ?? '';
   const text = error.message ?? '';
   const E = (kind: TripInviteErrorKind, message: string) => new TripInviteError(kind, message);
+  if (isRateLimited(error)) return E('unknown', RATE_LIMITED_MESSAGE);
   if (text.includes('invite_exists')) return E('invite_exists', INVITE_MESSAGES.invite_exists);
   if (text.includes('invite_invalid')) return E('invalid_link', INVITE_MESSAGES.invalid_link);
   if (text.includes('trip_not_found')) return E('unavailable', UNAVAILABLE_MESSAGE);

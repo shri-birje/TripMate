@@ -18,14 +18,17 @@ const detailsClient = supabase as unknown as TripDetailsClient | null;
  * plainly whether EVERY trip could be read: if any could not, `combined.complete` is false and the screen shows "could not load" with a retry,
  * never a smaller number as if it were the total.
  */
+/** Home's per-trip counts are re-read at most this often when the person returns to Home; mutations still invalidate them at once. */
+const HOME_COUNT_STALE_MS = 120_000;
+
 export function useActionCountsAcrossTrips(tripIds: readonly string[]) {
   const userId = useUserId();
   const enabled = userId !== null && repaymentClient !== null && detailsClient !== null;
   const details = useQueries({
-    queries: tripIds.map((id) => ({ queryKey: tripDetailsKey(userId, id), queryFn: () => getTripDetails(detailsClient!, id), enabled, staleTime: 15_000, retry: 1 })),
+    queries: tripIds.map((id) => ({ queryKey: tripDetailsKey(userId, id), queryFn: () => getTripDetails(detailsClient!, id), enabled, staleTime: HOME_COUNT_STALE_MS, retry: 1 })),
   });
-  const repayments = useQueries({ queries: tripIds.map((id) => ({ ...repaymentsQueryOptions(repaymentClient!, userId, id), enabled, retry: retryRepaymentRead })) });
-  const reversals = useQueries({ queries: tripIds.map((id) => ({ ...reversalsQueryOptions(repaymentClient!, userId, id), enabled, retry: retryRepaymentRead })) });
+  const repayments = useQueries({ queries: tripIds.map((id) => ({ ...repaymentsQueryOptions(repaymentClient!, userId, id), enabled, staleTime: HOME_COUNT_STALE_MS, retry: retryRepaymentRead })) });
+  const reversals = useQueries({ queries: tripIds.map((id) => ({ ...reversalsQueryOptions(repaymentClient!, userId, id), enabled, staleTime: HOME_COUNT_STALE_MS, retry: retryRepaymentRead })) });
 
   const loading = [...details, ...repayments, ...reversals].some((q) => q.isPending && !q.isError);
   const results: TripActionResult[] = useMemo(

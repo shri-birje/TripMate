@@ -4,8 +4,8 @@ import {
   THEME_STORAGE_KEY,
   adoptableAccountPreference,
   loadDevicePreference,
+  normalizeStoredPreference,
   parsePreference,
-  resolveScheme,
   saveDevicePreference,
   type SimpleStore,
 } from './scheme';
@@ -22,24 +22,25 @@ function memoryStore(initial: Record<string, string> = {}): SimpleStore & { data
   };
 }
 
-describe('resolveScheme', () => {
-  it('explicit Light/Dark ignore the device setting', () => {
-    expect(resolveScheme('light', 'dark')).toBe('light');
-    expect(resolveScheme('dark', 'light')).toBe('dark');
-  });
-  it('System follows the device', () => {
-    expect(resolveScheme('system', 'dark')).toBe('dark');
-    expect(resolveScheme('system', 'light')).toBe('light');
-  });
-  it('System with an unknown device setting is Light', () => {
-    for (const v of [null, undefined, 'unspecified']) expect(resolveScheme('system', v)).toBe('light');
+describe('parsePreference', () => {
+  it('accepts only Light and Dark; the retired "system" is not a choice', () => {
+    for (const v of ['light', 'dark']) expect(parsePreference(v)).toBe(v);
+    for (const v of ['system', 'neon', '', null, undefined, 3]) expect(parsePreference(v)).toBeNull();
   });
 });
 
-describe('parsePreference', () => {
-  it('accepts the three choices, rejects everything else', () => {
-    for (const v of ['light', 'dark', 'system']) expect(parsePreference(v)).toBe(v);
-    for (const v of ['neon', '', null, undefined, 3]) expect(parsePreference(v)).toBeNull();
+describe('normalizeStoredPreference (older saved values)', () => {
+  it('keeps Light and Dark as they are, whatever the device setting is', () => {
+    expect(normalizeStoredPreference('light', 'dark')).toBe('light');
+    expect(normalizeStoredPreference('dark', 'light')).toBe('dark');
+  });
+  it('turns a retired "system" into the current device setting, as Light or Dark (unknown means Light)', () => {
+    expect(normalizeStoredPreference('system', 'dark')).toBe('dark');
+    expect(normalizeStoredPreference('system', 'light')).toBe('light');
+    for (const v of [null, undefined, 'unspecified']) expect(normalizeStoredPreference('system', v)).toBe('light');
+  });
+  it('rejects everything else', () => {
+    for (const v of ['neon', '', null, undefined, 3]) expect(normalizeStoredPreference(v, 'dark')).toBeNull();
   });
 });
 
@@ -47,13 +48,23 @@ describe('theme persistence on this device', () => {
   it('first launch (nothing saved) has no device choice', async () => {
     expect(await loadDevicePreference(memoryStore())).toBeNull();
   });
-  it('remembers each choice, including System, across restarts', async () => {
-    for (const pref of ['light', 'dark', 'system'] as const) {
+  it('remembers each choice across restarts', async () => {
+    for (const pref of ['light', 'dark'] as const) {
       const store = memoryStore();
       await saveDevicePreference(store, pref);
       expect(store.data[THEME_STORAGE_KEY]).toBe(pref);
       expect(await loadDevicePreference(store)).toBe(pref);
     }
+  });
+  it('an older saved "system" becomes the current device setting, as Light or Dark and is saved as that explicit choice, once', async () => {
+    const dark = memoryStore({ [THEME_STORAGE_KEY]: 'system' });
+    expect(await loadDevicePreference(dark, 'dark')).toBe('dark');
+    expect(dark.data[THEME_STORAGE_KEY]).toBe('dark');
+    const light = memoryStore({ [THEME_STORAGE_KEY]: 'system' });
+    expect(await loadDevicePreference(light, 'light')).toBe('light');
+    expect(light.data[THEME_STORAGE_KEY]).toBe('light');
+    const unknown = memoryStore({ [THEME_STORAGE_KEY]: 'system' });
+    expect(await loadDevicePreference(unknown)).toBe('light');
   });
   it('ignores a corrupt saved value', async () => {
     expect(await loadDevicePreference(memoryStore({ [THEME_STORAGE_KEY]: 'neon' }))).toBeNull();
@@ -74,11 +85,11 @@ describe('theme persistence on this device', () => {
 });
 
 describe('adopting the account value on a device with no choice', () => {
-  it('adopts Dark and System', () => {
+  it('adopts Dark; the retired "system" is not adopted', () => {
     expect(adoptableAccountPreference('dark')).toBe('dark');
-    expect(adoptableAccountPreference('system')).toBe('system');
+    expect(adoptableAccountPreference('system')).toBeNull();
   });
-  it("does not adopt 'light' (the column default for every profile), so new users follow System", () => {
+  it("does not adopt 'light' (the column default for every profile); a new device simply starts Light", () => {
     expect(adoptableAccountPreference('light')).toBeNull();
   });
   it('ignores unusable values', () => {

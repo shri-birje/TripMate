@@ -4,11 +4,13 @@ import {
   tripFromRow,
   updateTripRpcArgs,
   validateTripEdit,
+  type DestinationPlace,
   type Trip,
   type TripFormValues,
   type TripRow,
 } from '@tripmate/core';
 import { UNAVAILABLE_MESSAGE } from './tripDetailsService';
+import { PLACE_NOT_SAVED_NOTICE, hasPlaceArgs, isMissingFunctionError, withoutPlaceArgs, type SavedTrip } from './tripService';
 
 /**
  * Editing, archiving and restoring a trip.
@@ -66,6 +68,7 @@ const CONSTRAINT_FIELDS: { match: string; field: string; message: string }[] = [
   { match: 'trips_destination_length', field: 'destination', message: 'Enter a destination of up to 100 characters' },
   { match: 'trips_description_length', field: 'description', message: 'The description can be at most 500 characters' },
   { match: 'trips_budget_nonnegative', field: 'budget', message: 'The budget cannot be negative' },
+  { match: 'trips_destination_', field: 'destination', message: 'The chosen place is not valid. Choose another suggestion or type the destination.' },
 ];
 
 function toError(error: PgError): TripEditError {
@@ -99,24 +102,33 @@ export interface UpdateTripVars {
   form: TripFormValues;
   /** undefined = leave the cover unchanged; null = back to automatic; a key = set it. */
   coverKey?: string | null;
+  /** undefined = leave the destination place unchanged; null = clear it (free-typed destination); an object = set it. */
+  place?: DestinationPlace | null;
 }
 
-export async function updateTrip(client: TripEditClient, vars: UpdateTripVars): Promise<Trip> {
+export async function updateTrip(client: TripEditClient, vars: UpdateTripVars): Promise<SavedTrip> {
   if (!isValidTripId(vars.tripId)) throw new TripEditError('unavailable', UNAVAILABLE_MESSAGE);
   if (!validVersion(vars.expectedVersion)) throw new TripEditError('unknown', UNKNOWN_MESSAGE);
 
-  const v = validateTripEdit(vars.form, vars.currency);
+  const v = validateTripEdit(vars.form, vars.currency, vars.place);
   if (!v.ok) throw new TripEditError('invalid', 'Please fix the highlighted fields.', v.errors);
 
+  const args = updateTripRpcArgs(vars.tripId, vars.expectedVersion, { ...v.data, coverKey: vars.coverKey } as typeof v.data);
   let reply: Awaited<ReturnType<TripEditClient['rpc']>>;
+  let notice: string | undefined;
   try {
-    reply = await client.rpc('update_trip', updateTripRpcArgs(vars.tripId, vars.expectedVersion, { ...v.data, coverKey: vars.coverKey } as typeof v.data));
+    reply = await client.rpc('update_trip', args);
+    // Not applied on the server yet: save the rest the old way and say plainly that the place details were not saved (never drop them silently).
+    if (reply.error && hasPlaceArgs(args) && isMissingFunctionError(reply.error)) {
+      reply = await client.rpc('update_trip', withoutPlaceArgs(args));
+      if (!reply.error && (args.p_destination_address != null || args.p_destination_lat != null)) notice = PLACE_NOT_SAVED_NOTICE;
+    }
   } catch (e) {
     throw fromThrown(e);
   }
   if (reply.error) throw toError(reply.error);
   if (!reply.data) throw new TripEditError('unknown', UNKNOWN_MESSAGE);
-  return tripFromRow(reply.data);
+  return notice ? { ...tripFromRow(reply.data), placeNotice: notice } : tripFromRow(reply.data);
 }
 
 export interface SetArchivedVars {

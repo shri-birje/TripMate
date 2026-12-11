@@ -1,14 +1,14 @@
 import { useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
 import { View } from 'react-native';
-import { OWNER_ATTESTED_LABEL, OWNER_ATTESTED_NOTE, REVERSAL_REASON_MAX, canOwnerAttest, confirmationRoute, countsInBalances, isOwnerAttested, newReversalId, effectiveStatusNote, eventLines, methodLabel, whenLabel, type Repayment, type TripDetails } from '@tripmate/core';
+import { OWNER_ATTESTED_LABEL, OWNER_ATTESTED_NOTE, REVERSAL_REASON_MAX, canOwnerAttest, pendingNextStep, countsInBalances, isOwnerAttested, newReversalId, effectiveStatusNote, eventLines, methodLabel, whenLabel, type Repayment, type TripDetails } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { formatMoney } from '../../lib/format';
 import { useTheme } from '../../theme/ThemeProvider';
-import { spacing } from '../../theme/tokens';
+import { radius, spacing } from '../../theme/tokens';
 import { useRepaymentEvents, useRepayments, useReverseAttestedRepayment, useReversals } from './repaymentApi';
 import { useTripKind } from './tripKindApi';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -17,6 +17,8 @@ import { useUserId } from '../auth/AuthProvider';
 import { RepaymentActionBar } from './RepaymentActionBar';
 import { KeyValue, PaymentDirection, RepaymentStatusChip, WRAPS, useNameOf } from './RepaymentParts';
 import { ReversalPanel } from './ReversalPanel';
+import { SkeletonGroup, SkeletonText } from '../../components/Skeleton';
+import { CardSkeleton } from '../../components/skeletons';
 
 /** One repayment: what it is, who did what (the person who acted AND the person they acted for), the actions, corrections and its history. */
 export function RepaymentDetail({ details, repaymentId, returnFilter = 'pending' }: { details: TripDetails; repaymentId: string; returnFilter?: string }) {
@@ -39,9 +41,7 @@ export function RepaymentDetail({ details, repaymentId, returnFilter = 'pending'
 
   if (repayments.isPending || reversals.isPending) {
     return (
-      <AppText tone="secondary" testID="repayment-loading">
-        Loading the payment…
-      </AppText>
+      <CardSkeleton testID="repayment-loading" label="Loading the payment" lines={4} />
     );
   }
   const failed = repayments.error ?? reversals.error;
@@ -109,7 +109,7 @@ export function RepaymentDetail({ details, repaymentId, returnFilter = 'pending'
       },
     );
   }
-  const route = confirmationRoute(details, { from: r.fromMemberId, to: r.toMemberId, createdBy: r.createdBy });
+  const next = pendingNextStep(details, userId, r);
 
   return (
     <>
@@ -167,10 +167,21 @@ export function RepaymentDetail({ details, repaymentId, returnFilter = 'pending'
           )}
         </View>
 
-        {route.kind === 'none' && r.status === 'pending' && (
-          <Banner kind="info" testID="repayment-route-note">
-            {route.message ?? ''}
-          </Banner>
+        {next && next.kind !== 'you_decide' && (
+          <View style={{ gap: spacing.xs, padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.surface2 }} testID="repayment-next-step">
+            <AppText style={[{ fontWeight: '700' }, WRAPS]} testID="repayment-next-headline">
+              {next.headline}
+            </AppText>
+            <AppText variant="small" tone="secondary" style={WRAPS} testID="repayment-next-detail">
+              {next.detail}
+            </AppText>
+            {next.steps.map((st, i) => (
+              <AppText key={i} variant="small" style={WRAPS} testID={`repayment-next-step-${i}`}>
+                {`${i + 1}. ${st}`}
+              </AppText>
+            ))}
+            {next.showMembersLink && <Button testID="repayment-next-members" label="Open Members" variant="secondary" size="sm" onPress={() => router.push(`/trips/${trip.id}?tab=members`)} />}
+          </View>
         )}
         {attested && (
           <AppText variant="small" tone="secondary" style={WRAPS} testID="repayment-detail-attested-note">
@@ -207,9 +218,9 @@ export function RepaymentDetail({ details, repaymentId, returnFilter = 'pending'
       <Card testID="repayment-history">
         <AppText variant="heading">History</AppText>
         {events.isPending && (
-          <AppText tone="secondary" testID="repayment-history-loading">
-            Loading the history…
-          </AppText>
+          <SkeletonGroup testID="repayment-history-loading" label="Loading the history">
+            <SkeletonText lines={3} />
+          </SkeletonGroup>
         )}
         {events.error && !events.data && (
           <View style={{ gap: spacing.sm }}>

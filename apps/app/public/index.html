@@ -4,7 +4,8 @@
     <meta charset="utf-8" />
     <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
-    <script>(function(){try{var p=null;try{p=localStorage.getItem('tripmate.theme-preference')}catch(e){}var d=p==='dark'||((p!=='light')&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var t=d?'dark':'light',h=document.documentElement;h.setAttribute('data-theme',t);h.style.colorScheme=t;h.style.backgroundColor=d?'#121212':'#F5F4EF'}catch(e){}})();</script>
+    <script>(function(){try{var p=null;try{p=localStorage.getItem('tripmate.theme-preference')}catch(e){}var d=p==='dark'||(p==='system'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var t=d?'dark':'light',h=document.documentElement;h.setAttribute('data-theme',t);h.style.colorScheme=t;h.style.backgroundColor=d?'#121212':'#F5F4EF'}catch(e){}})();</script>
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>TripMate: travel expenses, shared costs and trip budgets</title>
     <meta name="description" content="Track travel expenses, split costs, manage trip budgets and understand your spending in one place, for solo and group trips. TripMate records who owes whom; it never moves money." />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F5F4EF" />

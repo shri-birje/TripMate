@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TripFormValues, TripRow } from '@tripmate/core';
 import { UNAVAILABLE_MESSAGE } from './tripDetailsService';
+import { PLACE_NOT_SAVED_NOTICE } from './tripService';
 import {
   ARCHIVED_MESSAGE,
   CONFLICT_MESSAGE,
@@ -185,5 +186,64 @@ describe('setTripArchived', () => {
     expect(net.kind).toBe('network');
     const odd = await failure(() => setTripArchived(fakeClient({ data: null, error: { code: 'XX000', message: 'internal 10.0.0.5' } }).client, { tripId: TRIP, archived: true, expectedVersion: 1 }));
     expect(odd.message).toBe('Something went wrong. Please try again.');
+  });
+});
+
+describe('updateTrip: destination place', () => {
+  it('leaves the place unchanged when none is passed', async () => {
+    const { client, calls } = fakeClient({ data: row, error: null });
+    await updateTrip(client, edit());
+    expect(calls[0]!.args).not.toHaveProperty('p_destination_place_set');
+  });
+  it('sets the place', async () => {
+    const { client, calls } = fakeClient({ data: row, error: null });
+    await updateTrip(client, edit({ place: { address: 'North Goa, India', lat: 15.5, lng: 73.8 } }));
+    expect(calls[0]!.args).toMatchObject({ p_destination_address: 'North Goa, India', p_destination_lat: 15.5, p_destination_lng: 73.8, p_destination_place_set: true });
+  });
+  it('clears the place with null', async () => {
+    const { client, calls } = fakeClient({ data: row, error: null });
+    await updateTrip(client, edit({ place: null }));
+    expect(calls[0]!.args).toMatchObject({ p_destination_address: null, p_destination_lat: null, p_destination_lng: null, p_destination_place_set: true });
+  });
+  it('refuses a half pair', async () => {
+    const { client, calls } = fakeClient({ data: row, error: null });
+    expect((await failure(() => updateTrip(client, edit({ place: { address: 'x', lat: 1, lng: null } })))).kind).toBe('invalid');
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('updateTrip: server without the destination-place update', () => {
+  const missing = { code: 'PGRST202', message: 'Could not find the function public.update_trip(p_destination_place_set) in the schema cache' };
+  function sequence(replies: Reply[]) {
+    const calls: Record<string, unknown>[] = [];
+    const client: TripEditClient = {
+      rpc: (_fn, args) => {
+        calls.push(args);
+        return Promise.resolve(replies[calls.length - 1] ?? { data: null, error: null });
+      },
+    };
+    return { client, calls };
+  }
+  it('retries with the legacy arguments and returns a visible notice that the place was not saved', async () => {
+    const { client, calls } = sequence([{ data: null, error: missing }, { data: row, error: null }]);
+    const trip = await updateTrip(client, edit({ place: { address: 'North Goa, India', lat: 15.5, lng: 73.8 } }));
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toHaveProperty('p_destination_place_set', true);
+    expect(Object.keys(calls[1]!).some((k) => /^p_destination_(address|lat|lng|place_set)$/.test(k))).toBe(false);
+    expect(trip.placeNotice).toBe(PLACE_NOT_SAVED_NOTICE);
+  });
+  it('clearing a place on an old server saves quietly (there was nothing to clear)', async () => {
+    const { client } = sequence([{ data: null, error: missing }, { data: row, error: null }]);
+    expect((await updateTrip(client, edit({ place: null }))).placeNotice).toBeUndefined();
+  });
+  it('an edit without place data is not retried', async () => {
+    const { client, calls } = sequence([{ data: null, error: missing }]);
+    expect((await failure(() => updateTrip(client, edit()))).kind).toBe('setup');
+    expect(calls).toHaveLength(1);
+  });
+  it('a version conflict is not retried', async () => {
+    const { client, calls } = sequence([{ data: null, error: { code: 'P0001', message: 'version_conflict' } }]);
+    expect((await failure(() => updateTrip(client, edit({ place: { address: 'x', lat: 1, lng: 2 } })))).kind).toBe('conflict');
+    expect(calls).toHaveLength(1);
   });
 });

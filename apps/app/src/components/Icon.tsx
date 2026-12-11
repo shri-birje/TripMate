@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { View, type ViewStyle } from 'react-native';
 
-export type IconName = 'home' | 'search' | 'plus' | 'archive' | 'user' | 'back' | 'check' | 'users' | 'split' | 'scale' | 'link' | 'clock' | 'route' | 'sun' | 'moon' | 'bus' | 'bed' | 'utensils' | 'bag' | 'ticket' | 'fuel' | 'dots' | 'tag' | 'chevron' | 'arrowRight' | 'close' | 'insights' | 'globe' | 'lock' | 'devices';
+export type IconName = 'home' | 'search' | 'plus' | 'archive' | 'user' | 'back' | 'check' | 'users' | 'split' | 'scale' | 'link' | 'clock' | 'route' | 'sun' | 'moon' | 'bus' | 'bed' | 'utensils' | 'bag' | 'backpack' | 'ticket' | 'fuel' | 'dots' | 'tag' | 'chevron' | 'arrowRight' | 'close' | 'insights' | 'globe' | 'lock' | 'devices' | 'edit' | 'settings' | 'help';
 
 /**
  * Small line icons drawn from plain shapes (no icon library and no SVG dependency), so they look the same on
@@ -199,6 +199,20 @@ export function Icon({ name, color, size = 24 }: { name: IconName; color: string
         </>
       );
       break;
+    case 'backpack':
+      body = (
+        <>
+          {/* carry loop */}
+          <View style={{ ...abs, left: s * 0.38, top: s * 0.06, width: s * 0.24, height: s * 0.2, borderTopLeftRadius: s, borderTopRightRadius: s, borderWidth: sw, borderBottomWidth: 0, borderColor: color }} />
+          {/* main compartment: rounded at the top like a pack */}
+          <View style={{ ...abs, left: s * 0.2, top: s * 0.2, width: s * 0.6, height: s * 0.72, borderTopLeftRadius: s * 0.28, borderTopRightRadius: s * 0.28, borderBottomLeftRadius: 4, borderBottomRightRadius: 4, borderWidth: sw, borderColor: color }} />
+          {/* front pocket */}
+          <View style={{ ...abs, left: s * 0.32, top: s * 0.52, width: s * 0.36, height: s * 0.24, borderRadius: 3, borderWidth: sw, borderColor: color }} />
+          {/* top zip line */}
+          <View style={{ ...abs, left: s * 0.32, top: s * 0.38, width: s * 0.36, height: sw, borderRadius: sw, backgroundColor: color }} />
+        </>
+      );
+      break;
     case 'ticket':
       body = (
         <>
@@ -215,6 +229,37 @@ export function Icon({ name, color, size = 24 }: { name: IconName; color: string
           <View style={{ ...abs, left: s * 0.22, top: s * 0.22, width: s * 0.3, height: s * 0.18, borderRadius: 2, backgroundColor: color }} />
           <View style={{ ...abs, left: s * 0.6, top: s * 0.4, width: s * 0.2, height: s * 0.34, borderTopRightRadius: s * 0.1, borderTopWidth: sw, borderRightWidth: sw, borderColor: color }} />
           <View style={{ ...abs, left: s * 0.8 - sw, top: s * 0.3, width: sw, height: s * 0.3, borderRadius: sw, backgroundColor: color }} />
+        </>
+      );
+      break;
+    case 'edit':
+      body = (
+        <>
+          {/* the pencil: a turned bar with its tip, and the line it writes on */}
+          <View style={{ ...abs, left: s * 0.2, top: s * 0.4, width: s * 0.66, height: s * 0.2, borderWidth: sw, borderColor: color, borderRadius: 2, transform: [{ rotate: '-45deg' }] }} />
+          <View style={{ ...abs, left: s * 0.14, top: s * 0.82, width: s * 0.72, height: sw, borderRadius: sw, backgroundColor: color }} />
+        </>
+      );
+      break;
+    case 'settings':
+      body = (
+        <>
+          {/* two sliders */}
+          <View style={{ ...abs, left: s * 0.12, top: s * 0.32, width: s * 0.76, height: sw, borderRadius: sw, backgroundColor: color }} />
+          <View style={{ ...abs, left: s * 0.54, top: s * 0.32 - s * 0.09, width: s * 0.2, height: s * 0.2, borderRadius: s, borderWidth: sw, borderColor: color }} />
+          <View style={{ ...abs, left: s * 0.12, top: s * 0.68, width: s * 0.76, height: sw, borderRadius: sw, backgroundColor: color }} />
+          <View style={{ ...abs, left: s * 0.26, top: s * 0.68 - s * 0.09, width: s * 0.2, height: s * 0.2, borderRadius: s, borderWidth: sw, borderColor: color }} />
+        </>
+      );
+      break;
+    case 'help':
+      body = (
+        <>
+          <View style={{ ...abs, left: s * 0.1, top: s * 0.1, width: s * 0.8, height: s * 0.8, borderRadius: s, borderWidth: sw, borderColor: color }} />
+          {/* the question mark: a hook and a dot */}
+          <View style={{ ...abs, left: s * 0.38, top: s * 0.26, width: s * 0.24, height: s * 0.24, borderRadius: s, borderTopWidth: sw, borderRightWidth: sw, borderColor: color }} />
+          <View style={{ ...abs, left: s * 0.5 - sw / 2, top: s * 0.5, width: sw, height: s * 0.12, backgroundColor: color }} />
+          <View style={{ ...abs, left: s * 0.5 - sw, top: s * 0.68, width: sw * 2, height: sw * 2, borderRadius: s, backgroundColor: color }} />
         </>
       );
       break;

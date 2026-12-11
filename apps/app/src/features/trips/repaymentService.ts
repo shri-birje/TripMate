@@ -1,3 +1,4 @@
+import { RATE_LIMITED_MESSAGE, isRateLimited } from '../../lib/rateLimit';
 import {
   OVERRIDE_REASON_MIN,
   REVERSAL_REASON_MAX,
@@ -195,6 +196,7 @@ const E = (kind: RepaymentErrorKind, maxMinor: number | null = null) => new Repa
 function toError(error: PgError): RepaymentError {
   const code = error.code ?? '';
   const text = error.message ?? '';
+  if (isRateLimited(error)) return new RepaymentError('unknown', RATE_LIMITED_MESSAGE, null);
   if (text.includes('trip_not_found')) return E('unavailable');
   if (text.includes('trip_archived')) return E('archived');
   if (text.includes('attestation_not_available')) return E('attestation_unavailable');

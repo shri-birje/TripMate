@@ -11,6 +11,7 @@ import { spacing } from '../../theme/tokens';
 import { useExpenses } from './expenseApi';
 import { CountBadge } from './PaymentsSection';
 import { usePaymentsToConfirm } from './repaymentApi';
+import { RowsSkeleton } from '../../components/skeletons';
 
 interface Props {
   details: TripDetails;
@@ -35,9 +36,7 @@ export function ExpensesCard({ details, userId }: Props) {
       <AppText variant="heading">Expenses</AppText>
 
       {expenses.isPending && (
-        <AppText tone="secondary" testID="expenses-card-loading">
-          Loading expenses…
-        </AppText>
+        <RowsSkeleton testID="expenses-card-loading" rows={3} label="Loading expenses" />
       )}
 
       {expenses.error && !expenses.data && (

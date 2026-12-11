@@ -10,6 +10,7 @@ import { Screen } from '../../components/Screen';
 import { TripCard } from '../../features/trips/TripCard';
 import { useTrips } from '../../features/trips/tripApi';
 import { spacing } from '../../theme/tokens';
+import { TripListSkeleton } from '../../components/skeletons';
 
 /**
  * Archived trips: the trips the database returned for this person that were archived. Opening one shows the usual
@@ -28,9 +29,7 @@ export default function ArchivedScreen() {
       </View>
 
       {isPending && (
-        <AppText tone="secondary" testID="archived-loading">
-          Loading your trips…
-        </AppText>
+        <TripListSkeleton testID="archived-loading" count={2} label="Loading your archived trips" />
       )}
 
       {error && !trips && (
@@ -38,7 +37,7 @@ export default function ArchivedScreen() {
           <Banner kind="error" testID="archived-error">
             {error.message}
           </Banner>
-          <Button label="Try again" variant="secondary" onPress={() => void refetch()} loading={isFetching} />
+          <Button testID="archived-retry" label="Try again" variant="secondary" onPress={() => void refetch()} loading={isFetching} />
         </Card>
       )}
 

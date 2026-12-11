@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { supabase } from '../../lib/supabase';
 import { useUserId } from '../auth/AuthProvider';
+import { pruneFolder } from '../../lib/storagePrune';
 import { AVATAR_BUCKET, AVATAR_PATH_PATTERN, AVATAR_SIGNED_URL_SECONDS, avatarFailureMessage, avatarObjectPath } from './avatarService';
 import { profileKey } from './profileApi';
 
@@ -17,6 +18,7 @@ interface StorageClient {
     from(bucket: string): {
       upload(path: string, body: Blob | ArrayBuffer | Uint8Array, options: { contentType: string; upsert: boolean }): PromiseLike<{ error: { message: string } | null }>;
       remove(paths: string[]): PromiseLike<{ error: { message: string } | null }>;
+      list?(folder: string, options: { limit: number }): PromiseLike<{ data: { name: string }[] | null; error: unknown }>;
       createSignedUrl(path: string, expiresIn: number): PromiseLike<{ data: { signedUrl: string } | null; error: { message: string } | null }>;
     };
   };
@@ -68,6 +70,7 @@ export async function setAvatar(userId: string, jpeg: Uint8Array, uniqueName: st
   if (previousPath && previousPath !== path) {
     await tryRemove(previousPath); // best effort: a leftover file is harmless
   }
+  await pruneFolder(client.storage.from(AVATAR_BUCKET), userId, path); // sweep any older leftovers (the server caps the folder)
   return path;
 }
 
@@ -79,15 +82,38 @@ export async function clearAvatar(userId: string, currentPath: string | null): P
   if (currentPath) await tryRemove(currentPath);
 }
 
+// A signed link lives 15 minutes; one is reused for 12 of them, and several avatars asking for the same photo at once share one request.
+// The cache is emptied on sign-out, so one person's links are never handed to the next person on the same device.
+const URL_REUSE_MS = 12 * 60_000;
+const urlCache = new Map<string, { url: string; at: number }>();
+const urlPending = new Map<string, Promise<string | null>>();
+export function clearAvatarUrlCache(): void {
+  urlCache.clear();
+  urlPending.clear();
+}
+
 /** A short-lived link to show a photo. Not stored anywhere. Null when the person may not see it (the policy refuses). */
 export async function signedAvatarUrl(path: string): Promise<string | null> {
   if (!client) return null;
-  try {
-    const r = await client.storage.from(AVATAR_BUCKET).createSignedUrl(path, AVATAR_SIGNED_URL_SECONDS);
-    return r.error || !r.data ? null : r.data.signedUrl;
-  } catch {
-    return null;
-  }
+  const hit = urlCache.get(path);
+  if (hit && Date.now() - hit.at < URL_REUSE_MS) return hit.url;
+  const waiting = urlPending.get(path);
+  if (waiting) return waiting;
+  const work = (async () => {
+    try {
+      const r = await client.storage.from(AVATAR_BUCKET).createSignedUrl(path, AVATAR_SIGNED_URL_SECONDS);
+      if (r.error || !r.data) return null;
+      urlCache.set(path, { url: r.data.signedUrl, at: Date.now() });
+      if (urlCache.size > 200) urlCache.delete(urlCache.keys().next().value as string);
+      return r.data.signedUrl;
+    } catch {
+      return null;
+    } finally {
+      urlPending.delete(path);
+    }
+  })();
+  urlPending.set(path, work);
+  return work;
 }
 
 /** The signed-in person's own photo path (null when none). */

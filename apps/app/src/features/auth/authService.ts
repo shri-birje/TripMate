@@ -25,7 +25,10 @@ export interface AuthApi {
 
 export type AuthResult<T> =
   | { ok: true; outcome: T }
-  | { ok: false; message: string; fieldErrors?: Record<string, string> };
+  | { ok: false; message: string; fieldErrors?: Record<string, string>; reason?: AuthFailureReason };
+
+/** Why a sign-in failed, when it matters to the screen (to offer the right next step). Never says whether an account exists. */
+export type AuthFailureReason = 'invalid_credentials' | 'email_not_confirmed';
 
 export type SignUpOutcome = 'signed_in' | 'confirm_email';
 
@@ -68,7 +71,10 @@ export function signInWithEmail(api: AuthApi, input: unknown): Promise<AuthResul
     if (!v.ok) return { ok: false, message: 'Please fix the highlighted fields.', fieldErrors: v.errors };
 
     const { data, error } = await api.signInWithPassword({ email: v.data.email, password: v.data.password });
-    if (error) return { ok: false, message: friendlyAuthError(error) };
+    if (error) {
+      const reason = error.code === 'invalid_credentials' || error.code === 'email_not_confirmed' ? error.code : null;
+      return { ok: false, message: friendlyAuthError(error), ...(reason ? { reason } : {}) };
+    }
     if (!data.session) return { ok: false, message: friendlyAuthError(null) };
     return { ok: true, outcome: 'signed_in' };
   });

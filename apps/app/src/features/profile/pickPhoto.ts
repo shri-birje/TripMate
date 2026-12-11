@@ -1,9 +1,8 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
+import type { CropRect } from '../../lib/cropMath';
 import {
-  AVATAR_MAX_BYTES,
   AVATAR_QUALITY,
-  AVATAR_SIDE_PX,
   PHOTO_MESSAGES,
   base64ToBytes,
   checkPickedImage,
@@ -12,8 +11,7 @@ import {
 } from './avatarService';
 
 /**
- * Picks a photo from the library, checks it, centre-crops it to a square and re-encodes it as a JPEG at 256 pixels (well under the 512 KB limit).
- * Re-encoding also removes location and other camera metadata. Nothing is uploaded here.
+ * Choosing and preparing a photo, in two separate steps with the crop editor (components/PhotoCropModal) between them. Nothing is uploaded here.
  *
  *   Phone  the system photo picker (Android Photo Picker, iOS PHPicker). It shows only the photo the person chooses, so TripMate asks for NO
  *          storage, gallery, camera or microphone permission. (Asking for gallery permission first, as an earlier version did, can never succeed
@@ -24,12 +22,17 @@ export type PickResult = { ok: true; jpeg: Uint8Array; bytes: number } | { ok: f
 
 const looksLikePermissionProblem = (e: unknown) => /permission|denied|not granted|E_MISSING_PERMISSION/i.test(e instanceof Error ? `${e.name} ${e.message}` : String(e));
 
-export async function pickAndPrepareAvatar(): Promise<PickResult> {
+/** A photo the person chose, still untouched and not uploaded. */
+export interface PickedPhoto { uri: string; width: number; height: number }
+export type PickOnly = { ok: true; photo: PickedPhoto } | { ok: false; problem: AvatarProblem | 'cancelled' | 'no_access' | 'failed'; message: string };
+
+/** Step 1: choose a photo and check it (real type by its first bytes, size, dimensions). The next step is the crop editor, then cropToJpeg. */
+export async function pickPhoto(): Promise<PickOnly> {
   let picked: ImagePicker.ImagePickerResult;
   try {
     picked = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      allowsEditing: false,
+      allowsEditing: false, // our own crop editor does this, the same on every platform
       quality: 1, // we compress ourselves, once, in a known way
       base64: false,
       exif: false,
@@ -44,25 +47,29 @@ export async function pickAndPrepareAvatar(): Promise<PickResult> {
   const asset = picked.assets[0];
 
   // The first bytes show the real type (a file can claim to be a photo and be something else). If they cannot be read, the declared type decides,
-  // and the image processor below refuses anything that is not a decodable image.
+  // and the image processor refuses anything that is not a decodable image.
   const head = await readHead(asset.uri).catch(() => null);
   const check = checkPickedImage({ bytes: asset.fileSize ?? 0, width: asset.width ?? null, height: asset.height ?? null, head, mimeType: asset.mimeType ?? null });
   if (!check.ok) return check;
+  return { ok: true, photo: { uri: asset.uri, width: asset.width, height: asset.height } };
+}
 
+/**
+ * Step 3 (after the person pressed Done): cuts the chosen area out of the picture, resizes it to `out` and re-encodes it as a JPEG no larger than
+ * `maxBytes`. Re-encoding also removes location and other camera metadata. The crop rectangle comes from lib/cropMath (always inside the picture).
+ */
+export async function cropToJpeg(photo: PickedPhoto, rect: CropRect, out: { w: number; h: number }, maxBytes: number): Promise<PickResult> {
   try {
-    const side = Math.min(asset.width, asset.height);
-    const originX = Math.floor((asset.width - side) / 2);
-    const originY = Math.floor((asset.height - side) / 2);
-    const out = await ImageManipulator.ImageManipulator.manipulate(asset.uri)
-      .crop({ originX, originY, width: side, height: side })
-      .resize({ width: AVATAR_SIDE_PX, height: AVATAR_SIDE_PX })
+    const rendered = await ImageManipulator.ImageManipulator.manipulate(photo.uri)
+      .crop({ originX: rect.originX, originY: rect.originY, width: rect.width, height: rect.height })
+      .resize({ width: out.w, height: out.h })
       .renderAsync();
-    // Smaller and smaller until it fits (a 256 px photo is far below the limit already; this only guards the rule).
+    // Smaller and smaller until it fits (it normally fits the first time; this only guards the rule).
     for (const quality of [AVATAR_QUALITY, 0.6, 0.4]) {
-      const saved = await out.saveAsync({ format: ImageManipulator.SaveFormat.JPEG, compress: quality, base64: true });
+      const saved = await rendered.saveAsync({ format: ImageManipulator.SaveFormat.JPEG, compress: quality, base64: true });
       const jpeg = saved.base64 ? base64ToBytes(saved.base64) : await readBytes(saved.uri).catch(() => null);
       if (!jpeg || sniffImageType(jpeg) !== 'jpeg') return { ok: false, problem: 'type', message: PHOTO_MESSAGES.processFailed };
-      if (jpeg.length <= AVATAR_MAX_BYTES) return { ok: true, jpeg, bytes: jpeg.length };
+      if (jpeg.length <= maxBytes) return { ok: true, jpeg, bytes: jpeg.length };
     }
     return { ok: false, problem: 'too_large', message: PHOTO_MESSAGES.tooBig };
   } catch {

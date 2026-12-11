@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Animated, Easing, Pressable, View } from 'react-native';
 import type { Scheme } from '../theme/scheme';
-// Kept two-state on purpose: there is no "system" icon, and picking Light or Dark here is an explicit choice (Settings offers System).
+// Light or Dark: the only two appearances. Picking one here is an explicit choice, remembered on this device.
 import { useChangeTheme } from '../features/profile/themeSync';
 import { duration, useReducedMotion } from '../theme/motion';
 import { useTheme } from '../theme/ThemeProvider';
@@ -25,7 +25,7 @@ const PAD = 3;
  * `idPrefix` only keeps test ids unique when two switches could be on one screen.
  */
 export function ThemeSwitch({ idPrefix = 'site-theme' }: { idPrefix?: string }) {
-  const { colors, scheme } = useTheme(); // `scheme` is what is showing, so with System it highlights the resolved Light or Dark
+  const { colors, scheme } = useTheme(); // `scheme` is what is showing: Light or Dark
   const theme = useChangeTheme();
   const reduced = useReducedMotion();
   const index = scheme === 'dark' ? 1 : 0;

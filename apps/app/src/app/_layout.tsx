@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
 import { Platform } from 'react-native';
 import { LoadingScreen, SetupScreen } from '../components/StatusScreens';
+import { ToastProvider } from '../components/Toast';
 import { AuthProvider, useAuth } from '../features/auth/AuthProvider';
 import { LegalGuard } from '../features/legal/LegalGate';
 import { OnboardingGate } from '../features/onboarding/Onboarding';
@@ -24,8 +25,10 @@ export default function RootLayout() {
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <AuthProvider>
-          <ThemeProfileSync />
-          <RouteGuard />
+          <ToastProvider>
+            <ThemeProfileSync />
+            <RouteGuard />
+          </ToastProvider>
         </AuthProvider>
       </ThemeProvider>
     </QueryClientProvider>

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Trip } from '@tripmate/core';
 import { supabase } from '../../lib/supabase';
 import { useUserId } from '../auth/AuthProvider';
-import { TripError, createTrip, listTrips, type TripsClient } from './tripService';
+import { TripError, createTrip, listTrips, type SavedTrip, type TripsClient } from './tripService';
 
 /**
  * React hooks over tripService. TanStack Query caches the trip list so every
@@ -29,7 +29,7 @@ export function useTrips() {
 export function useCreateTrip() {
   const userId = useUserId();
   const queryClient = useQueryClient();
-  return useMutation<Trip, TripError, unknown>({
+  return useMutation<SavedTrip, TripError, unknown>({
     mutationFn: (input) => createTrip(client!, input),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: tripsKey(userId) }),
   });

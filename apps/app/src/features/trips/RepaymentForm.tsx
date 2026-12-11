@@ -191,7 +191,7 @@ export function RepaymentForm({ details, prefill }: { details: TripDetails; pref
         <AppText testID="repayment-new-explainer">{RECORD_EXPLANATION}</AppText>
         <AppText variant="small" tone="secondary" testID="repayment-new-nomoney">
           {attested
-            ? `${NO_MONEY_NOTE} You are the only person here with an account, so you record it yourself. It counts straight away and is shown as "${OWNER_ATTESTED_LABEL}": it is not confirmed by the other person.`
+            ? `${NO_MONEY_NOTE} You're managing this trip. You can record this repayment on behalf of your guests. It counts straight away and is shown as "${OWNER_ATTESTED_LABEL}": it is not confirmed by the other person.`
             : `${NO_MONEY_NOTE} It starts as pending and only counts once the person who was paid confirms it.`}
         </AppText>
       </Card>

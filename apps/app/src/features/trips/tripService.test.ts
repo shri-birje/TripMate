@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TripListRow, TripRow } from '@tripmate/core';
-import { TripError, createTrip, listTrips, type TripsClient } from './tripService';
+import { PLACE_NOT_SAVED_NOTICE, TripError, createTrip, listTrips, type TripsClient } from './tripService';
 
 const row: TripRow = {
   id: 't1',
@@ -174,5 +174,71 @@ describe('createTrip', () => {
   it('treats an empty reply as a failure', async () => {
     const { client } = fakeClient({ create: { data: null, error: null } });
     await expect(createTrip(client, goodForm)).rejects.toMatchObject({ kind: 'unknown' });
+  });
+});
+
+describe('createTrip: destination place', () => {
+  const rpcArgs = (calls: { op: string; args?: unknown }[]) => (calls.find((c) => c.op === 'rpc')!.args as { args: Record<string, unknown> }).args;
+  it('sends no place arguments for a free-typed destination', async () => {
+    const { client, calls } = fakeClient({ create: { data: row, error: null } });
+    await createTrip(client, goodForm);
+    expect(Object.keys(rpcArgs(calls)).some((k) => k.startsWith('p_destination_'))).toBe(false);
+  });
+  it('sends the chosen address and coordinates', async () => {
+    const { client, calls } = fakeClient({ create: { data: { ...row, destination_address: 'Goa, India', destination_lat: 15.3, destination_lng: 74 }, error: null } });
+    const trip = await createTrip(client, { ...goodForm, destinationAddress: 'Goa, India', destinationLat: 15.3, destinationLng: 74 });
+    expect(rpcArgs(calls)).toMatchObject({ p_destination: 'Goa, India', p_destination_address: 'Goa, India', p_destination_lat: 15.3, p_destination_lng: 74 });
+    expect(trip).toMatchObject({ destinationAddress: 'Goa, India', destinationLat: 15.3, destinationLng: 74 });
+  });
+  it('refuses a half pair before calling the database', async () => {
+    const { client, calls } = fakeClient({ create: { data: row, error: null } });
+    const err = await createTrip(client, { ...goodForm, destinationLat: 15.3 }).catch((e) => e);
+    expect(err).toBeInstanceOf(TripError);
+    expect(calls).toHaveLength(0);
+  });
+  it('maps a database place constraint to the destination field', async () => {
+    const { client } = fakeClient({ create: { data: null, error: { code: '23514', message: 'violates check constraint "trips_destination_lat_range"' } } });
+    const err = await createTrip(client, goodForm).catch((e) => e);
+    expect(err.fieldErrors).toHaveProperty('destination');
+  });
+});
+
+describe('createTrip: server without the destination-place update', () => {
+  const missing = { code: 'PGRST202', message: 'Could not find the function public.create_trip(p_destination_address) in the schema cache' };
+  const placeForm = { ...goodForm, destinationAddress: 'Goa, India', destinationLat: 15.3, destinationLng: 74 };
+  function sequence(replies: Reply<TripRow>[]) {
+    const calls: Record<string, unknown>[] = [];
+    const client: TripsClient = {
+      from: () => ({ select: () => ({ order: () => Promise.resolve({ data: [], error: null }) }) }),
+      rpc: (_fn, args) => {
+        calls.push(args);
+        return Promise.resolve(replies[calls.length - 1] ?? { data: null, error: null });
+      },
+    };
+    return { client, calls };
+  }
+  it('retries without the place arguments and tells the person the place details were not saved', async () => {
+    const { client, calls } = sequence([{ data: null, error: missing }, { data: row, error: null }]);
+    const trip = await createTrip(client, placeForm);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toHaveProperty('p_destination_lat', 15.3);
+    expect(Object.keys(calls[1]!).some((k) => k.startsWith('p_destination_') && k !== 'p_destination')).toBe(false);
+    expect(trip.placeNotice).toBe(PLACE_NOT_SAVED_NOTICE);
+    expect(trip.id).toBe('t1');
+  });
+  it('a plain (free-typed) trip is never retried and carries no notice', async () => {
+    const { client, calls } = sequence([{ data: null, error: missing }]);
+    await expect(createTrip(client, goodForm)).rejects.toMatchObject({ kind: 'setup' });
+    expect(calls).toHaveLength(1);
+  });
+  it('other errors are not retried', async () => {
+    const { client, calls } = sequence([{ data: null, error: { code: '23514', message: 'trips_destination_lat_range' } }]);
+    await expect(createTrip(client, placeForm)).rejects.toMatchObject({ kind: 'invalid' });
+    expect(calls).toHaveLength(1);
+  });
+  it('if the legacy retry also fails, the error is reported (nothing is hidden)', async () => {
+    const { client, calls } = sequence([{ data: null, error: missing }, { data: null, error: { message: 'Failed to fetch' } }]);
+    await expect(createTrip(client, placeForm)).rejects.toMatchObject({ kind: 'network' });
+    expect(calls).toHaveLength(2);
   });
 });

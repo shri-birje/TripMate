@@ -14,6 +14,7 @@ import { useUserId } from '../auth/AuthProvider';
 import { usePaymentsToConfirm } from './repaymentApi';
 import { RepaymentActionBar } from './RepaymentActionBar';
 import { PaymentDirection, WRAPS, useNameOf } from './RepaymentParts';
+import { RowsSkeleton } from '../../components/skeletons';
 
 /** A small round count (the badge). Spoken as part of the label it sits in, so it is hidden from screen readers itself. */
 export function CountBadge({ count, testID }: { count: number; testID?: string }) {
@@ -90,9 +91,7 @@ export function PaymentsToConfirmCard({ details }: { details: TripDetails }) {
       )}
 
       {isPending && (
-        <AppText tone="secondary" testID="payments-loading">
-          Loading payments…
-        </AppText>
+        <RowsSkeleton testID="payments-loading" rows={3} label="Loading payments" />
       )}
       {error && !items && (
         <View style={{ gap: spacing.sm }}>

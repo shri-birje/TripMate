@@ -1,3 +1,4 @@
+import { RATE_LIMITED_MESSAGE, isRateLimited } from '../../lib/rateLimit';
 import {
   balanceLineFromRow,
   categoryFromRow,
@@ -158,6 +159,7 @@ const E = (kind: ExpenseErrorKind, netMinor: number | null = null) => new Expens
 function toError(error: PgError): ExpenseError {
   const code = error.code ?? '';
   const text = error.message ?? '';
+  if (isRateLimited(error)) return new ExpenseError('unknown', RATE_LIMITED_MESSAGE, null);
   if (text.includes('trip_not_found')) return E('unavailable');
   if (text.includes('trip_archived')) return E('archived');
   if (text.includes('not_allowed')) return E('not_allowed');

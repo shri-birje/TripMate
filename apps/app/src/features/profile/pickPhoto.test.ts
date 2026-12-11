@@ -15,7 +15,7 @@ vi.mock('expo-image-manipulator', () => {
   return { ImageManipulator: { manipulate: () => chain }, SaveFormat: { JPEG: 'jpeg' } };
 });
 
-import { pickAndPrepareAvatar } from './pickPhoto';
+import { cropToJpeg, pickPhoto } from './pickPhoto';
 
 const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 1, 2, 3, 4, 5]);
 // a tiny independent encoder (the test does not use the decoder it checks)
@@ -40,73 +40,85 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ arrayBuffer: async () => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).buffer })));
 });
 
-describe('pickAndPrepareAvatar (phone and web)', () => {
-  it('opens the picker WITHOUT asking for any permission (the system picker needs none)', async () => {
+describe('pickPhoto (step 1: choose and check; phone and web)', () => {
+  it('opens the picker WITHOUT asking for any permission (the system picker needs none) and does not crop or upload', async () => {
     launch.mockResolvedValue({ canceled: false, assets: [asset()] });
-    const r = await pickAndPrepareAvatar();
-    expect(r.ok).toBe(true);
+    const r = await pickPhoto();
+    expect(r).toEqual({ ok: true, photo: { uri: 'file:///cache/photo.jpg', width: 800, height: 600 } });
     expect(requestPermission).not.toHaveBeenCalled();
-    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ mediaTypes: ['images'], allowsMultipleSelection: false, exif: false }));
-  });
-  it('returns the compressed JPEG, far below the 512 KB limit', async () => {
-    launch.mockResolvedValue({ canceled: false, assets: [asset()] });
-    const r = await pickAndPrepareAvatar();
-    expect(r.ok && r.bytes).toBe(JPEG_BYTES.length);
-    expect(r.ok && r.jpeg.length <= AVATAR_MAX_BYTES).toBe(true);
+    expect(render).not.toHaveBeenCalled(); // nothing is processed until the person presses Done in the crop editor
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ mediaTypes: ['images'], allowsMultipleSelection: false, allowsEditing: false, exif: false }));
   });
   it('cancelling is not an error and changes nothing', async () => {
     launch.mockResolvedValue({ canceled: true, assets: null });
-    const r = await pickAndPrepareAvatar();
-    expect(r).toEqual({ ok: false, problem: 'cancelled', message: '' });
+    expect(await pickPhoto()).toEqual({ ok: false, problem: 'cancelled', message: '' });
     expect(render).not.toHaveBeenCalled();
   });
   it('explains a denied photo permission in plain words', async () => {
     launch.mockRejectedValue(Object.assign(new Error('Missing permission: READ_MEDIA_IMAGES was not granted'), { code: 'E_MISSING_PERMISSION' }));
-    expect(await pickAndPrepareAvatar()).toEqual({ ok: false, problem: 'no_access', message: PHOTO_MESSAGES.noAccess });
+    expect(await pickPhoto()).toEqual({ ok: false, problem: 'no_access', message: PHOTO_MESSAGES.noAccess });
   });
   it('gives a generic message when the picker cannot open', async () => {
     launch.mockRejectedValue(new Error('Activity not found'));
-    expect(await pickAndPrepareAvatar()).toEqual({ ok: false, problem: 'failed', message: PHOTO_MESSAGES.openFailed });
+    expect(await pickPhoto()).toEqual({ ok: false, problem: 'failed', message: PHOTO_MESSAGES.openFailed });
   });
   it('accepts a HEIC photo when its bytes are unreadable but the picker declared an image type', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => {
       throw new Error('cannot read content address');
     }));
     launch.mockResolvedValue({ canceled: false, assets: [asset({ mimeType: 'image/heic' })] });
-    expect((await pickAndPrepareAvatar()).ok).toBe(true);
+    expect((await pickPhoto()).ok).toBe(true);
   });
   it('refuses a file that is not an image', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ arrayBuffer: async () => new TextEncoder().encode('%PDF-1.7 not a photo').buffer })));
     launch.mockResolvedValue({ canceled: false, assets: [asset({ mimeType: 'application/pdf' })] });
-    const r = await pickAndPrepareAvatar();
+    const r = await pickPhoto();
     expect(!r.ok && r.problem).toBe('type');
   });
   it('refuses an oversized original and a tiny image', async () => {
     launch.mockResolvedValue({ canceled: false, assets: [asset({ fileSize: 9 * 1024 * 1024 })] });
-    expect((await pickAndPrepareAvatar()).ok).toBe(false);
+    expect((await pickPhoto()).ok).toBe(false);
     launch.mockResolvedValue({ canceled: false, assets: [asset({ width: 40, height: 40 })] });
-    const tiny = await pickAndPrepareAvatar();
+    const tiny = await pickPhoto();
     expect(!tiny.ok && tiny.problem).toBe('too_small');
   });
+});
+
+describe('cropToJpeg (step 3: after Done)', () => {
+  const photo = { uri: 'file:///cache/photo.jpg', width: 800, height: 600 };
+  const rect = { originX: 100, originY: 0, width: 600, height: 600 };
+  const out = { w: 256, h: 256 };
+  it('returns the compressed JPEG, below the limit', async () => {
+    const r = await cropToJpeg(photo, rect, out, AVATAR_MAX_BYTES);
+    expect(r.ok && r.bytes).toBe(JPEG_BYTES.length);
+  });
   it('says so when the image processor fails, and keeps the old photo (nothing is returned to upload)', async () => {
-    launch.mockResolvedValue({ canceled: false, assets: [asset()] });
     render.mockRejectedValue(new Error('decode failed'));
-    expect(await pickAndPrepareAvatar()).toEqual({ ok: false, problem: 'failed', message: PHOTO_MESSAGES.processFailed });
+    expect(await cropToJpeg(photo, rect, out, AVATAR_MAX_BYTES)).toEqual({ ok: false, problem: 'failed', message: PHOTO_MESSAGES.processFailed });
   });
   it('refuses output that is not a JPEG', async () => {
-    launch.mockResolvedValue({ canceled: false, assets: [asset()] });
     saveAsync.mockResolvedValue({ uri: 'x', base64: toBase64(new Uint8Array([1, 2, 3, 4])) });
-    const r = await pickAndPrepareAvatar();
+    const r = await cropToJpeg(photo, rect, out, AVATAR_MAX_BYTES);
     expect(!r.ok && r.problem).toBe('type');
   });
   it('re-encodes at lower quality until it fits, then gives up with a message', async () => {
-    launch.mockResolvedValue({ canceled: false, assets: [asset()] });
     const big = new Uint8Array(AVATAR_MAX_BYTES + 10);
     big.set([0xff, 0xd8, 0xff]);
     saveAsync.mockResolvedValue({ uri: 'x', base64: toBase64(big) });
-    const r = await pickAndPrepareAvatar();
+    const r = await cropToJpeg(photo, rect, out, AVATAR_MAX_BYTES);
     expect(saveAsync).toHaveBeenCalledTimes(3);
     expect(r).toEqual({ ok: false, problem: 'too_large', message: PHOTO_MESSAGES.tooBig });
+  });
+  it('crops exactly the rectangle it was given and resizes to the requested output', async () => {
+    const calls: unknown[] = [];
+    const m = await import('expo-image-manipulator');
+    const spy = vi.spyOn(m.ImageManipulator, 'manipulate').mockImplementation((() => {
+      const chain = { crop: (a: unknown) => (calls.push(['crop', a]), chain), resize: (a: unknown) => (calls.push(['resize', a]), chain), renderAsync: (...a: unknown[]) => render(...a) };
+      return chain;
+    }) as never);
+    await cropToJpeg(photo, rect, { w: 1280, h: 720 }, 900_000);
+    spy.mockRestore();
+    expect(calls).toEqual([['crop', { originX: 100, originY: 0, width: 600, height: 600 }], ['resize', { width: 1280, height: 720 }]]);
   });
 });
 

@@ -3,9 +3,9 @@ import { Image, View } from 'react-native';
 import { photoFor, type PhotoSlug } from '../lib/photoCatalog';
 import { SceneKind, TripScene } from './TripScene';
 
-/** A smooth bottom scrim: 18 thin slices on an ease curve (no gradient library needed; looks continuous), darkest at the bottom where text sits. */
-const SCRIM_STEPS = Array.from({ length: 18 }, (_, i) => {
-  const t = i / 17;
+/** A smooth bottom scrim: 40 thin slices on an ease curve (no gradient library needed; looks continuous), darkest at the bottom where text sits. */
+const SCRIM_STEPS = Array.from({ length: 40 }, (_, i) => {
+  const t = i / 39;
   return Number((0.7 * t * t * (3 - 2 * t)).toFixed(3));
 });
 
@@ -24,6 +24,9 @@ export function TripPhoto({
   radiusAll = 0,
   slug,
   scrim = true,
+  customUri = null,
+  aspect,
+  maxHeight,
   children,
   testID,
 }: {
@@ -34,21 +37,41 @@ export function TripPhoto({
   radiusAll?: number;
   slug?: PhotoSlug;
   scrim?: boolean;
+  /** A member-uploaded cover (a signed link). Shown instead of the bundled photo; if it cannot be loaded the bundled one is used, so a cover is never blank. */
+  customUri?: string | null;
+  /** Width / height of the frame (for example 16 / 9). When set, the height follows the width (capped by maxHeight) instead of `height`. */
+  aspect?: number;
+  maxHeight?: number;
   children?: ReactNode;
   testID?: string;
 }) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [customFailed, setCustomFailed] = useState(false);
+  const [customLoaded, setCustomLoaded] = useState(false);
+  const custom = customUri && !customFailed ? customUri : null;
   const photo = photoFor(scene, seed, slug);
   const corner = { borderTopLeftRadius: radiusAll || radiusTop, borderTopRightRadius: radiusAll || radiusTop, borderBottomLeftRadius: radiusAll, borderBottomRightRadius: radiusAll };
 
   return (
-    <View testID={testID} style={{ width: '100%', height, overflow: 'hidden', backgroundColor: '#2A3A2F', ...corner }}>
-      {failed || !photo ? (
-        <TripScene kind={scene} height={height} radiusAll={radiusAll} radiusTop={radiusTop} />
+    <View testID={testID} style={{ width: '100%', ...(aspect ? { aspectRatio: aspect, maxHeight } : { height }), overflow: 'hidden', backgroundColor: '#2A3A2F', ...corner }}>
+      {custom ? (
+        <Image
+          testID={testID ? `${testID}-custom` : undefined}
+          source={{ uri: custom }}
+          accessibilityIgnoresInvertColors
+          aria-hidden
+          resizeMode="cover"
+          onLoad={() => setCustomLoaded(true)}
+          onError={() => setCustomFailed(true)}
+          style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: customLoaded ? 1 : 0 }}
+        />
+      ) : null}
+      {custom && customLoaded ? null : failed || !photo ? (
+        <TripScene kind={scene} height={aspect ? 220 : height} radiusAll={radiusAll} radiusTop={radiusTop} />
       ) : (
         <Image
-          source={height <= 130 ? photo.thumb : photo.source}
+          source={!aspect && height <= 130 ? photo.thumb : photo.source}
           accessibilityIgnoresInvertColors
           aria-hidden
           resizeMode="cover"

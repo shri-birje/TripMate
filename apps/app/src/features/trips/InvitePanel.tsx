@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, Share, View } from 'react-native';
 import * as Linking from 'expo-linking';
-import { EXPIRY_CHOICES, canManagePeople, createdLabel, currentGeneralInvite, inviteSummary, type Invite, type TripDetails, type TripMember } from '@tripmate/core';
+import { canManagePeople, createdLabel, currentGeneralInvite, inviteSummary, type Invite, type TripDetails, type TripMember } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
-import { SegmentedControl } from '../../components/SegmentedControl';
 import { useTheme } from '../../theme/ThemeProvider';
 import { spacing } from '../../theme/tokens';
 import { useCopyGeneralLink, useCreateInvite, useRevokeInvite, useTripInvites } from './tripInviteApi';
@@ -22,7 +21,10 @@ interface Props {
 
 /** The address people open. Until a web address is chosen for TripMate, this is the address the app is running on. */
 const linkFor = (token: string) => Linking.createURL(`/join/${token}`);
-const DEFAULT_HOURS = String(EXPIRY_CHOICES[1].hours);
+/** Invitation links are always valid for 7 days (the database enforces it for the general link; see migration #28). */
+export const INVITE_VALID_DAYS = 7;
+const INVITE_HOURS = INVITE_VALID_DAYS * 24;
+export const GENERAL_LINK_NOTE = `Anyone with this link can request to join your trip. The link is valid for ${INVITE_VALID_DAYS} days.`;
 
 /**
  * Administrators make, copy and revoke invitation links here.
@@ -47,7 +49,6 @@ export function InvitePanel({ details, userId, claimFor, onClaimDone }: Props) {
   const busy = useRef(false); // stops two quick taps making two links
 
   const [open, setOpen] = useState(false);
-  const [expiry, setExpiry] = useState(DEFAULT_HOURS);
   const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [showActive, setShowActive] = useState(false); // the friends' links list starts collapsed; a successful create opens it
   const [cancelling, setCancelling] = useState<{ invite: Invite; label: string } | null>(null);
@@ -60,7 +61,6 @@ export function InvitePanel({ details, userId, claimFor, onClaimDone }: Props) {
   useEffect(() => {
     if (claimFor) {
       create.reset();
-      setExpiry(DEFAULT_HOURS);
       setError(null);
       setCopy('idle');
       setOpen(true);
@@ -113,7 +113,7 @@ export function InvitePanel({ details, userId, claimFor, onClaimDone }: Props) {
     setCopy('idle');
     busy.current = true;
     create.mutate(
-      { tripId: trip.id, options: { hours: Number(expiry), claimMemberId: claimFor?.id ?? null } },
+      { tripId: trip.id, options: { hours: INVITE_HOURS, claimMemberId: claimFor?.id ?? null } },
       {
         onSuccess: (made) => {
           if (claimFor) setShowActive(true); // so the new friend link is easy to find
@@ -156,7 +156,6 @@ export function InvitePanel({ details, userId, claimFor, onClaimDone }: Props) {
 
   function finish() {
     create.reset(); // the secret link is dropped from memory
-    setExpiry(DEFAULT_HOURS); // the next link starts from the default again (7 days)
     setOpen(false);
     setCopy('idle');
     setError(null);
@@ -214,12 +213,9 @@ export function InvitePanel({ details, userId, claimFor, onClaimDone }: Props) {
                 Active
               </AppText>
             </View>
-            <AppText variant="small" tone="secondary" testID={`invite-created-at-${general.id}`} style={{ flex: 1 }}>
-              {createdLabel(general.createdAt)}
-            </AppText>
           </View>
-          <AppText variant="small" testID={`invite-summary-${general.id}`}>
-            {inviteSummary(general, now)}
+          <AppText variant="small" testID="invite-valid-note">
+            {GENERAL_LINK_NOTE}
           </AppText>
           {general.copyable ? (
             <>
@@ -255,7 +251,7 @@ export function InvitePanel({ details, userId, claimFor, onClaimDone }: Props) {
                     disabled={revoke.isPending}
                     onPress={() => {
                       setDialogError(null);
-                      setCancelling({ invite: general, label: `${createdLabel(general.createdAt)} · ${inviteSummary(general, now)}` });
+                      setCancelling({ invite: general, label: 'Invitation link' });
                     }}
                   />
                 </View>
@@ -286,7 +282,7 @@ export function InvitePanel({ details, userId, claimFor, onClaimDone }: Props) {
                 disabled={revoke.isPending}
                 onPress={() => {
                   setDialogError(null);
-                  setCancelling({ invite: general, label: `${createdLabel(general.createdAt)} · ${inviteSummary(general, now)}` });
+                  setCancelling({ invite: general, label: 'Invitation link' });
                 }}
               />
             </>
@@ -318,10 +314,9 @@ export function InvitePanel({ details, userId, claimFor, onClaimDone }: Props) {
           ) : (
             <AppText tone="secondary">One link for the whole trip: you share it, people ask to join, and you approve each request.</AppText>
           )}
-          <AppText variant="small" tone="secondary" style={{ fontWeight: '600' }} testID="invite-expiry-caption">
-            Link lasts
+          <AppText variant="small" tone="secondary" testID="invite-valid-days">
+            {claimFor ? `The link is valid for ${INVITE_VALID_DAYS} days.` : GENERAL_LINK_NOTE}
           </AppText>
-          <SegmentedControl label="Link lasts" testIDPrefix="invite-expiry" options={EXPIRY_CHOICES.map((c) => ({ value: String(c.hours), label: c.label }))} value={expiry} onChange={setExpiry} />
           {claimFor && (
             <AppText variant="small" tone="secondary" testID="invite-claim-single-use">{`Single use: only ${claimFor.displayName} can use this link.`}</AppText>
           )}

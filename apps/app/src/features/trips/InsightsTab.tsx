@@ -17,6 +17,7 @@ import { useWindowDimensions } from 'react-native';
 import { categoryColor, categoryIconName } from './chartColors';
 import { useExpenseCategories, useExpenses } from './expenseApi';
 import { WRAPS } from './RepaymentParts';
+import { InsightsSkeleton } from '../../components/skeletons';
 
 const RING = 200; // donut outer diameter
 const THICKNESS = 36; // thick ring: the centre total stays readable and the segments read at a glance
@@ -46,9 +47,7 @@ export function InsightsTab({ details }: { details: TripDetails }) {
 
   if (expenses.isPending || categories.isPending) {
     return (
-      <AppText tone="secondary" testID="insights-loading">
-        Loading insights…
-      </AppText>
+      <InsightsSkeleton testID="insights-loading" label="Loading insights" />
     );
   }
   if (!insights) {

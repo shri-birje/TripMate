@@ -5,7 +5,6 @@ import {
   DEFAULT_PREFERENCE,
   adoptableAccountPreference,
   loadDevicePreference,
-  resolveScheme,
   saveDevicePreference,
   type Preference,
   type Scheme,
@@ -14,9 +13,9 @@ import {
 import { darkColors, lightColors, type ColorTokens } from './tokens';
 
 interface ThemeContextValue {
-  /** What is showing right now: light or dark (System already resolved, and live). */
+  /** What is showing right now: light or dark. */
   scheme: Scheme;
-  /** What is selected: light, dark or system. */
+  /** What is selected: light or dark (the same value as `scheme`). */
   preference: Preference;
   colors: ColorTokens;
   /** An explicit choice: changes the theme immediately and remembers it on this device. */
@@ -31,7 +30,7 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children, store = AsyncStorage }: { children: ReactNode; store?: SimpleStore }) {
-  // Re-renders live when the phone/browser appearance changes.
+  // Only used to turn a retired "system" saved by an older version into Light or Dark once, and to pick the placeholder colour while loading.
   const systemScheme = useColorScheme();
   const [preference, setPreferenceState] = useState<Preference>(DEFAULT_PREFERENCE);
   const [ready, setReady] = useState(false);
@@ -40,7 +39,7 @@ export function ThemeProvider({ children, store = AsyncStorage }: { children: Re
 
   useEffect(() => {
     let alive = true;
-    void loadDevicePreference(store).then((saved) => {
+    void loadDevicePreference(store, systemScheme).then((saved) => {
       if (!alive) return;
       if (saved && !deviceChoice.current) {
         deviceChoice.current = true;
@@ -74,7 +73,7 @@ export function ThemeProvider({ children, store = AsyncStorage }: { children: Re
     [store],
   );
 
-  const scheme = resolveScheme(preference, systemScheme);
+  const scheme: Scheme = preference;
   const colors = scheme === 'dark' ? darkColors : lightColors;
   // Web: keep the document in step with the resolved scheme (the inline script in +html.tsx set the first paint).
   useEffect(() => {

@@ -1,28 +1,37 @@
 import { Link, useLocalSearchParams, useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { daysLabel, formatDateRange, isTripAdmin, tripPhase, type TripDetails } from '@tripmate/core';
 import { AppText } from '../../../../components/AppText';
 import { Banner } from '../../../../components/Banner';
 import { Button } from '../../../../components/Button';
 import { Card } from '../../../../components/Card';
 import { ConfirmDialog } from '../../../../components/ConfirmDialog';
+import { ImageViewer } from '../../../../components/ImageViewer';
 import { Screen } from '../../../../components/Screen';
 import { sceneFor } from '../../../../components/TripScene';
 import { TripPhoto } from '../../../../components/TripPhoto';
 import { useUserId } from '../../../../features/auth/AuthProvider';
+import { PlanHub } from '../../../../features/plan/hub/PlanHub';
+import { CoverPhotoControls } from '../../../../features/trips/CoverPhotoControls';
+import { LeaveTripSection } from '../../../../features/trips/LeaveTripSection';
+import { useTripCoverUrl } from '../../../../features/trips/coverPhotoApi';
+import { UnderlineTabs } from '../../../../components/UnderlineTabs';
 import { ExpensesCard } from '../../../../features/trips/ExpensesCard';
 import { PeopleCard } from '../../../../features/trips/PeopleCard';
 import { PhaseBadge } from '../../../../features/trips/PhaseBadge';
 import { useTripDetails } from '../../../../features/trips/tripDetailsApi';
 import { useSetTripArchived } from '../../../../features/trips/tripEditApi';
+import { DeleteTripSection } from '../../../../features/trips/DeleteTripSection';
 import { TripEditError } from '../../../../features/trips/tripEditService';
-import { isCoverKey } from '../../../../lib/photoCatalog';
+import { isCoverKey, photoFor } from '../../../../lib/photoCatalog';
+import { TAB_OPTIONS, parseTab, type TripTab } from '../../../../lib/tripTabs';
 import { formatMoney } from '../../../../lib/format';
 import { todayIso } from '../../../../lib/today';
 import { useLayoutMode } from '../../../../lib/useLayoutMode';
 import { useTheme } from '../../../../theme/ThemeProvider';
 import { radius, spacing } from '../../../../theme/tokens';
+import { TripHeaderSkeleton } from '../../../../components/skeletons';
 
 /**
  * Trip Details: what you know about a trip you are on.
@@ -52,9 +61,7 @@ export default function TripDetailsScreen() {
       </View>
 
       {isPending && (
-        <AppText tone="secondary" testID="trip-loading">
-          Loading trip…
-        </AppText>
+        <TripHeaderSkeleton testID="trip-loading" />
       )}
 
       {error && !data && error.kind === 'unavailable' && (
@@ -101,6 +108,7 @@ function Details({ details, reload }: { details: TripDetails; reload: () => void
   const [pending, setPending] = useState<Pending>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [coverOpen, setCoverOpen] = useState(false);
   const [actionError, setActionError] = useState<TripEditError | null>(null);
 
   function openDialog(which: Exclude<Pending, null>) {
@@ -137,59 +145,80 @@ function Details({ details, reload }: { details: TripDetails; reload: () => void
     );
   }
 
+  const customCover = useTripCoverUrl(trip.coverImagePath).data ?? null;
+  const bundledCover = photoFor(sceneFor(trip.id, `${trip.destination} ${trip.name}`), trip.id, isCoverKey(trip.coverKey) ? trip.coverKey : undefined);
+  const params = useLocalSearchParams<{ tab?: string | string[] }>();
+  const tab = parseTab(Array.isArray(params.tab) ? params.tab[0] : params.tab);
+  // The tab lives in the address (?tab=members) so a link opens it directly, but changing tabs REPLACES the address entry: Back leaves the trip, it does not step through tabs.
+  const setTab = (t: TripTab) => router.setParams({ tab: t === 'overview' ? undefined : t });
+  const canEditCover = isAdmin && !archived;
+
   return (
     <>
-      <TripPhoto scene={sceneFor(trip.id, `${trip.destination} ${trip.name}`)} seed={trip.id} slug={isCoverKey(trip.coverKey) ? trip.coverKey : undefined} height={mode === 'desktop' ? 230 : 156} radiusAll={radius.lg} testID="trip-cover">
-        <View style={{ position: 'absolute', left: spacing.md, top: spacing.md - 4 }}>
-          <PhaseBadge phase={phase} />
+      {/* the cover: tap it to see the whole picture full screen (pinch or double tap to zoom). 16:9 like the crop frame, so an uploaded photo is not cut off. */}
+      <CoverPhotoControls trip={trip} canEdit={canEditCover}>
+      <Pressable testID="trip-cover-open" role="button" aria-label="View cover photo" onPress={() => setCoverOpen(true)}>
+        <TripPhoto
+          scene={sceneFor(trip.id, `${trip.destination} ${trip.name}`)}
+          seed={trip.id}
+          slug={isCoverKey(trip.coverKey) ? trip.coverKey : undefined}
+          customUri={customCover}
+          height={mode === 'desktop' ? 260 : 190}
+          aspect={16 / 9}
+          maxHeight={mode === 'desktop' ? 320 : 260}
+          radiusAll={radius.xl}
+          scrim={false}
+          testID="trip-cover"
+        >
+          <View style={{ position: 'absolute', left: spacing.md, top: spacing.md - 4 }}>
+            <PhaseBadge phase={phase} />
+          </View>
+        </TripPhoto>
+      </Pressable>
+      </CoverPhotoControls>
+      <ImageViewer
+        testID="cover-viewer"
+        visible={coverOpen}
+        onClose={() => setCoverOpen(false)}
+        source={customCover ? { uri: customCover } : bundledCover?.source ?? null}
+        label={`Cover photo for ${trip.name}`}
+              />
+
+      {/* Trip identity: its own card BELOW the cover (no overlap), with the same gap as every other block. */}
+      <Card>
+        <View style={{ gap: 2 }}>
+          <AppText variant="title" testID="trip-title" style={{ fontSize: 22, lineHeight: 28 }}>
+            {trip.name}
+          </AppText>
+          <AppText tone="secondary" testID="trip-destination">
+            {trip.destination}
+          </AppText>
+          {trip.destinationAddress && trip.destinationAddress !== trip.destination ? (
+            <AppText variant="small" tone="secondary" testID="trip-destination-address">
+              {trip.destinationAddress}
+            </AppText>
+          ) : null}
         </View>
-      </TripPhoto>
-      {/* One overview surface: name, place, dates and the compact trip actions belong together. It overlaps the photo's lower edge. */}
-      <View style={{ marginTop: -spacing.lg }}>
-        <Card>
-          <View style={{ gap: 2 }}>
-            <AppText variant="title" testID="trip-title" style={{ fontSize: 22, lineHeight: 28 }}>
-              {trip.name}
-            </AppText>
-            <AppText tone="secondary" testID="trip-destination">
-              {trip.destination}
-            </AppText>
-          </View>
-          <View style={{ height: 1, backgroundColor: colors.border }} />
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spacing.sm, rowGap: 2 }}>
-            <AppText style={{ fontWeight: '600' }} testID="trip-dates">
-              {formatDateRange(trip.startDate, trip.endDate)}
-            </AppText>
-            {lengthDays !== null && (
-              <AppText variant="small" tone="secondary" testID="trip-length">
-                {`· ${daysLabel(lengthDays)}`}
-              </AppText>
-            )}
-          </View>
-          {isAdmin ? (
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
-              {!archived ? (
-                <>
-                  <Button testID="trip-edit" label="Edit trip" variant="secondary" size="sm" onPress={() => router.push(`/trips/${trip.id}/edit`)} />
-                  <Button testID="trip-archive" label="Archive trip" variant="ghost" size="sm" onPress={() => openDialog('archive')} />
-                </>
-              ) : (
-                <Button testID="trip-restore" label="Restore trip" variant="secondary" size="sm" onPress={() => openDialog('restore')} />
-              )}
-            </View>
-          ) : (
-            <AppText variant="small" tone="secondary" testID="trip-members-note">
-              Only trip admins can edit, archive or restore this trip.
+        <View style={{ height: 1, backgroundColor: colors.border }} />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spacing.sm, rowGap: 2 }}>
+          <AppText style={{ fontWeight: '600' }} testID="trip-dates">
+            {formatDateRange(trip.startDate, trip.endDate)}
+          </AppText>
+          {lengthDays !== null && (
+            <AppText variant="small" tone="secondary" testID="trip-length">
+              {`· ${daysLabel(lengthDays)}`}
             </AppText>
           )}
-        </Card>
-      </View>
+        </View>
+      </Card>
 
       {archived && (
         <Banner kind="info" testID="trip-archived">
           This trip is archived.
         </Banner>
       )}
+
+      <UnderlineTabs<TripTab> label="Trip sections" options={TAB_OPTIONS} value={tab} onChange={setTab} testIDPrefix="trip-tab" />
 
       {notice && (
         <Banner kind="success" testID="trip-notice">
@@ -206,27 +235,61 @@ function Details({ details, reload }: { details: TripDetails; reload: () => void
         </Card>
       )}
 
-      <ExpensesCard details={details} userId={userId} />
+      {tab === 'overview' && <ExpensesCard details={details} userId={userId} />}
 
-      <Card>
-        <AppText variant="heading">About</AppText>
-        <Field label="Description" testID="trip-description" value={trip.description ?? 'No description'} muted={trip.description === null} />
-        <View style={{ flexDirection: 'row', gap: spacing.md }}>
-        <View style={{ flex: 1 }}>
-        <Field
-          label="Budget"
-          testID="trip-budget"
-          value={trip.budgetMinor !== null ? formatMoney(trip.budgetMinor, trip.currency) : 'No budget set'}
-          muted={trip.budgetMinor === null}
-        />
-        </View>
-        <View style={{ flex: 1 }}>
-        <Field label="Currency" testID="trip-currency" value={trip.currency} />
-        </View>
-        </View>
-      </Card>
+      {tab === 'members' && <PeopleCard details={details} userId={userId} reload={reload} onLeft={() => router.replace('/')} showLeave={false} />}
 
-      <PeopleCard details={details} userId={userId} reload={reload} onLeft={() => router.replace('/')} />
+      {tab === 'plan' && <PlanHub details={details} />}
+
+      {tab === 'about' && (
+        <>
+          <Card>
+            <AppText variant="heading">About this trip</AppText>
+            <Field label="Destination" testID="trip-about-destination" value={trip.destinationAddress && trip.destinationAddress !== trip.destination ? `${trip.destination} (${trip.destinationAddress})` : trip.destination} />
+            <View style={{ flexDirection: 'row', gap: spacing.md }}>
+              <View style={{ flex: 1 }}>
+                <Field label="Dates" testID="trip-about-dates" value={formatDateRange(trip.startDate, trip.endDate)} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Field label="Duration" testID="trip-about-length" value={lengthDays !== null ? daysLabel(lengthDays) : 'Not available'} muted={lengthDays === null} />
+              </View>
+            </View>
+            <Field label="Description" testID="trip-description" value={trip.description ?? 'No description'} muted={trip.description === null} />
+            <View style={{ flexDirection: 'row', gap: spacing.md }}>
+              <View style={{ flex: 1 }}>
+                <Field label="Budget" testID="trip-budget" value={trip.budgetMinor !== null ? formatMoney(trip.budgetMinor, trip.currency) : 'No budget set'} muted={trip.budgetMinor === null} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Field label="Currency" testID="trip-currency" value={trip.currency} />
+              </View>
+            </View>
+            {isAdmin ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+                {!archived ? (
+                  <>
+                    <Button testID="trip-edit" label="Edit trip" variant="secondary" size="sm" onPress={() => router.push(`/trips/${trip.id}/edit`)} />
+                    <Button testID="trip-archive" label="Archive trip" variant="ghost" size="sm" onPress={() => openDialog('archive')} />
+                  </>
+                ) : (
+                  <Button testID="trip-restore" label="Restore trip" variant="secondary" size="sm" onPress={() => openDialog('restore')} />
+                )}
+                <DeleteTripSection trip={trip} isAdmin={isAdmin} onArchive={() => openDialog('archive')} />
+              </View>
+            ) : (
+              <AppText variant="small" tone="secondary" testID="trip-members-note">
+                Only trip admins can edit, archive or restore this trip.
+              </AppText>
+            )}
+          </Card>
+          <Card>
+            <AppText variant="heading">Your place on this trip</AppText>
+            <AppText variant="small" tone="secondary" testID="trip-creator">
+              {details.members.some((m) => m.userId === userId && m.userId === details.trip.createdBy) ? 'Created by you' : details.creatorName ? `Created by ${details.creatorName}` : 'Created by a former member'}
+            </AppText>
+            <LeaveTripSection details={details} userId={userId} onLeft={() => router.replace('/')} />
+          </Card>
+        </>
+      )}
 
       <ConfirmDialog
         visible={pending !== null}

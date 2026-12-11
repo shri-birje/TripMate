@@ -28,6 +28,8 @@ interface Props {
   reload: () => void;
   /** Called after the person has left the trip: the screen goes Home. */
   onLeft: () => void;
+  /** Show the Leave trip button here (default). The tabbed Trip Details shows it under About instead. */
+  showLeave?: boolean;
 }
 
 /**
@@ -38,7 +40,7 @@ interface Props {
  * action unless the caller is allowed (see tripMemberService and the member functions in the database).
  * Nothing here ever sends a user id; the database learns who is calling from the login.
  */
-export function PeopleCard({ details, userId, reload, onLeft }: Props) {
+export function PeopleCard({ details, userId, reload, onLeft, showLeave = true }: Props) {
   const { colors } = useTheme();
   const { trip, members, formerMembers, creatorName } = details;
   const photos = useMemberAvatarPaths(trip.id);
@@ -347,6 +349,39 @@ export function PeopleCard({ details, userId, reload, onLeft }: Props) {
         })}
       </View>
 
+      {formerMembers.length > 0 && (
+        <View style={{ gap: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.md }} testID="section-former">
+          <Pressable
+            testID="former-toggle"
+            onPress={() => setShowFormer((v) => !v)}
+            role="button"
+            aria-expanded={showFormer}
+            aria-label={`Former members, ${formerMembers.length}. ${showFormer ? 'Hide' : 'Show'}`}
+            style={{ minHeight: 44, justifyContent: 'center' }}
+          >
+            <AppText variant="small" tone="secondary" style={{ fontWeight: '600' }}>
+              {`${showFormer ? '▾' : '▸'} Former members (${formerMembers.length})`}
+            </AppText>
+          </Pressable>
+          {showFormer && (
+            <View style={{ gap: spacing.sm }} testID="former-members">
+              <AppText variant="small" tone="secondary">
+                They no longer have access. Anything they paid or owe stays in the trip&apos;s history.
+              </AppText>
+              {formerMembers.map((m) => (
+                <View key={m.id} testID={`former-${m.id}`} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border }}>
+                  <AppText tone="secondary">{m.displayName}</AppText>
+                  {m.isGuest && <Tag label="Guest" color={colors.textSecondaryOnSurface} />}
+                  <AppText variant="small" tone="secondary" testID={`former-note-${m.id}`}>
+                    {formerMemberNote(m)}
+                  </AppText>
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
+      )}
+
       {adding.canAdd && (
         <Section title="Add a friend" testID="add-guest">
           <TextField
@@ -380,46 +415,13 @@ export function PeopleCard({ details, userId, reload, onLeft }: Props) {
         </AppText>
       )}
 
-      {leaving.canLeave && <Button testID="leave-trip" label="Leave trip" variant="secondary" disabled={busy} onPress={() => openDialog({ kind: 'leave' })} />}
-      {!leaving.canLeave && leaving.reason === 'sole_admin' && (
+      {showLeave && leaving.canLeave && <Button testID="leave-trip" label="Leave trip" variant="secondary" disabled={busy} onPress={() => openDialog({ kind: 'leave' })} />}
+      {showLeave && !leaving.canLeave && leaving.reason === 'sole_admin' && (
         <View style={{ gap: spacing.xs }}>
           <Button testID="leave-trip" label="Leave trip" variant="secondary" disabled onPress={() => {}} />
           <AppText variant="small" tone="secondary" testID="leave-blocked">
             You are the only admin, so you cannot leave yet. Make someone else an admin first.
           </AppText>
-        </View>
-      )}
-
-      {formerMembers.length > 0 && (
-        <View style={{ gap: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.md }} testID="section-former">
-          <Pressable
-            testID="former-toggle"
-            onPress={() => setShowFormer((v) => !v)}
-            role="button"
-            aria-expanded={showFormer}
-            aria-label={`Former members, ${formerMembers.length}. ${showFormer ? 'Hide' : 'Show'}`}
-            style={{ minHeight: 44, justifyContent: 'center' }}
-          >
-            <AppText variant="small" tone="secondary" style={{ fontWeight: '600' }}>
-              {`${showFormer ? '▾' : '▸'} Former members (${formerMembers.length})`}
-            </AppText>
-          </Pressable>
-          {showFormer && (
-            <View style={{ gap: spacing.sm }} testID="former-members">
-              <AppText variant="small" tone="secondary">
-                They no longer have access. Anything they paid or owe stays in the trip&apos;s history.
-              </AppText>
-              {formerMembers.map((m) => (
-                <View key={m.id} testID={`former-${m.id}`} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border }}>
-                  <AppText tone="secondary">{m.displayName}</AppText>
-                  {m.isGuest && <Tag label="Guest" color={colors.textSecondaryOnSurface} />}
-                  <AppText variant="small" tone="secondary" testID={`former-note-${m.id}`}>
-                    {formerMemberNote(m)}
-                  </AppText>
-                </View>
-              ))}
-            </View>
-          )}
         </View>
       )}
 

@@ -9,7 +9,7 @@ export const AVATAR_MAX_BYTES = 512 * 1024;
 export const AVATAR_SIDE_PX = 256; // the stored photo is a 256 x 256 centre crop
 export const AVATAR_INPUT_MAX_BYTES = 8 * 1024 * 1024; // what we accept from the picker before re-encoding
 export const AVATAR_QUALITY = 0.8;
-export const AVATAR_SIGNED_URL_SECONDS = 3600; // one hour; re-signed when needed, never stored
+export const AVATAR_SIGNED_URL_SECONDS = 900; // 15 minutes (was one hour): a link a former member already holds stops working quickly; re-signed when needed, never stored
 
 export type AvatarProblem = 'type' | 'too_large' | 'too_small' | 'unreadable';
 

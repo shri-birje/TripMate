@@ -1,38 +1,48 @@
+import { usePathname } from 'expo-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Animated, Easing, Platform, View } from 'react-native';
+import { Animated, Easing, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppText } from '../../components/AppText';
 import { Button } from '../../components/Button';
 import { TripPhoto } from '../../components/TripPhoto';
 import type { PhotoSlug } from '../../lib/photoCatalog';
 import { pendingInvite } from '../../lib/pendingInvite';
-import { ONBOARDING_SLIDES, markOnboardingSeen, readOnboardingSeen, shouldShowOnboarding } from '../../lib/onboarding';
-import { sessionStorage } from '../../lib/sessionStorage';
+import { ONBOARDING_SLIDES, isInviteRoute, shouldShowOnboarding } from '../../lib/onboarding';
 import { duration, useReducedMotion } from '../../theme/motion';
 import { useTheme } from '../../theme/ThemeProvider';
 import { radius, spacing } from '../../theme/tokens';
 import { useUserId } from '../auth/AuthProvider';
+import { useCompleteOnboarding, useProfile } from '../profile/profileApi';
 
 /**
- * Wraps the signed-in app: a new phone user sees three short, skippable screens once; everyone else passes straight through.
- * It asks for no permission, creates nothing, and steps aside for an invitation link.
+ * Wraps the signed-in app: a person whose ACCOUNT has not yet completed the introduction (profiles.onboarding_completed_at is NULL: a brand-new
+ * email account on its first verified session, or a first-time Google account) sees three short, skippable screens once, on the web and on the phone.
+ * Finishing OR skipping calls complete_onboarding(), so it never shows again on any device or after a reinstall. There is no time rule.
+ * It steps aside for an invitation or claim link (and then stays away for the rest of that session, so it never pops up over the trip they joined),
+ * never shows during a password-recovery session (that is not signed in), and does not touch the legal gate (LegalGuard wraps this).
+ * If the profile cannot be read, or the database has not had the update yet, it is simply not shown.
  */
 export function OnboardingGate({ children }: { children: ReactNode }) {
   const userId = useUserId();
-  const [seen, setSeen] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (!userId || Platform.OS === 'web') return;
-    let alive = true;
-    void readOnboardingSeen(sessionStorage, userId).then((v) => alive && setSeen(v));
-    return () => {
-      alive = false;
-    };
-  }, [userId]);
-  const show = shouldShowOnboarding({ platform: Platform.OS === 'web' ? 'web' : 'native', signedIn: userId !== null, seen, waitingInvite: pendingInvite.peek() !== null });
+  const pathname = usePathname();
+  const profile = useProfile();
+  const complete = useCompleteOnboarding();
+  const [dismissedFor, setDismissedFor] = useState<string | null>(null);
+  const deferredFor = useRef<string | null>(null);
+  const waitingInvite = pendingInvite.peek() !== null;
+  const onInviteRoute = isInviteRoute(pathname);
+  if (userId && (waitingInvite || onInviteRoute)) deferredFor.current = userId; // an invitation came first: no introduction this session
+  const show = shouldShowOnboarding({
+    signedIn: userId !== null,
+    pending: profile.data ? profile.data.onboardingPending : null,
+    waitingInvite,
+    onInviteRoute,
+    dismissed: userId !== null && (dismissedFor === userId || deferredFor.current === userId),
+  });
   if (!show || !userId) return <>{children}</>;
   const finish = () => {
-    setSeen(true);
-    void markOnboardingSeen(sessionStorage, userId);
+    setDismissedFor(userId); // gone at once, whatever the network does
+    void complete();
   };
   return <OnboardingScreens onDone={finish} />;
 }

@@ -1,3 +1,4 @@
+import { RATE_LIMITED_MESSAGE, isRateLimited } from '../../lib/rateLimit';
 import {
   TripCreateSchema,
   createTripRpcArgs,
@@ -52,6 +53,10 @@ const CONSTRAINT_FIELDS: { match: string; field: string; message: string }[] = [
   { match: 'trips_destination_length', field: 'destination', message: 'Enter a destination of up to 100 characters' },
   { match: 'trips_description_length', field: 'description', message: 'The description can be at most 500 characters' },
   { match: 'trips_budget_nonnegative', field: 'budget', message: 'The budget cannot be negative' },
+  { match: 'trips_destination_address', field: 'destination', message: 'The chosen place is not valid. Choose another suggestion or type the destination.' },
+  { match: 'trips_destination_lat', field: 'destination', message: 'The chosen place is not valid. Choose another suggestion or type the destination.' },
+  { match: 'trips_destination_lng', field: 'destination', message: 'The chosen place is not valid. Choose another suggestion or type the destination.' },
+  { match: 'trips_destination_coords', field: 'destination', message: 'The chosen place is not valid. Choose another suggestion or type the destination.' },
   { match: 'trips_currency_format', field: 'currency', message: 'Choose a currency from the list' },
 ];
 
@@ -93,18 +98,44 @@ export async function listTrips(client: TripsClient): Promise<Trip[]> {
   return (reply.data ?? []).map(tripFromRow);
 }
 
+/** What the database says when a function is not there or does not take these named arguments (the update has not been applied yet). */
+export function isMissingFunctionError(error: PgError): boolean {
+  return ['PGRST202', '42883'].includes(error.code ?? '') || /could not find the function|function .* does not exist/i.test(error.message ?? '');
+}
+
+/** The names of the place arguments added by the destination-place update. A server without it does not know them. */
+const PLACE_ARGS = ['p_destination_address', 'p_destination_lat', 'p_destination_lng', 'p_destination_place_set'] as const;
+export function withoutPlaceArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const rest = { ...args };
+  for (const k of PLACE_ARGS) delete rest[k];
+  return rest;
+}
+export const hasPlaceArgs = (args: Record<string, unknown>) => PLACE_ARGS.some((k) => k in args);
+export const PLACE_NOT_SAVED_NOTICE = 'The trip was saved, but the place details (address and map position) could not be saved yet because the server update is still pending. The destination name was saved.';
+
+/** A saved trip; placeNotice is set when the trip was saved WITHOUT the chosen place details (see PLACE_NOT_SAVED_NOTICE). */
+export type SavedTrip = Trip & { placeNotice?: string };
+
 /** Validates the form, then asks the database to create the trip (the caller becomes its administrator). */
-export async function createTrip(client: TripsClient, input: unknown): Promise<Trip> {
+export async function createTrip(client: TripsClient, input: unknown): Promise<SavedTrip> {
   const v = validate(TripCreateSchema, input);
   if (!v.ok) throw new TripError('invalid', 'Please fix the highlighted fields.', v.errors);
 
+  const args = createTripRpcArgs(v.data);
   let reply: Awaited<ReturnType<TripsClient['rpc']>>;
+  let notice: string | undefined;
   try {
-    reply = await client.rpc('create_trip', createTripRpcArgs(v.data));
+    reply = await client.rpc('create_trip', args);
+    // A server that has not had the destination-place update does not know the new arguments (nothing ran). Never drop the chosen place
+    // silently: save the trip the old way and tell the person the place details were not saved.
+    if (reply.error && hasPlaceArgs(args) && isMissingFunctionError(reply.error)) {
+      reply = await client.rpc('create_trip', withoutPlaceArgs(args));
+      if (!reply.error && (args.p_destination_address != null || args.p_destination_lat != null)) notice = PLACE_NOT_SAVED_NOTICE;
+    }
   } catch (e) {
     throw fromThrown(e);
   }
   if (reply.error) throw toTripError(reply.error);
   if (!reply.data) throw new TripError('unknown', 'Something went wrong. Please try again.');
-  return tripFromRow(reply.data);
+  return notice ? { ...tripFromRow(reply.data), placeNotice: notice } : tripFromRow(reply.data);
 }

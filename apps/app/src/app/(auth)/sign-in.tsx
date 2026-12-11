@@ -13,8 +13,9 @@ import { spacing } from '../../theme/tokens';
 
 export default function SignInScreen() {
   const { signIn } = useAuth();
-  const { reset } = useLocalSearchParams<{ reset?: string }>();
-  const [email, setEmail] = useState('');
+  const { reset, email: emailParam } = useLocalSearchParams<{ reset?: string; email?: string }>();
+  const [email, setEmail] = useState(typeof emailParam === 'string' ? emailParam : ''); // carried over from the sign-up screen
+  const [credentialsFailed, setCredentialsFailed] = useState(false);
   const [password, setPassword] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -24,11 +25,13 @@ export default function SignInScreen() {
     if (busy) return;
     setBusy(true);
     setFormError(null);
+    setCredentialsFailed(false);
     setFieldErrors({});
     const result = await signIn({ email, password });
     if (!result.ok) {
       setFieldErrors(result.fieldErrors ?? {});
       setFormError(result.fieldErrors ? null : result.message);
+      setCredentialsFailed(result.reason === 'invalid_credentials');
       setBusy(false);
     }
     // On success the route guard moves the person to the home screen.
@@ -44,6 +47,27 @@ export default function SignInScreen() {
         )}
         <GoogleButton />
         {formError && <Banner kind="error" testID="form-error">{formError}</Banner>}
+        {credentialsFailed && (
+          // Supabase answers the same way for a wrong password and for an unknown email, on purpose, so this screen cannot say which it was.
+          // It offers the two next steps instead, with the typed email carried over.
+          <View testID="credentials-help" style={{ gap: spacing.xs }}>
+            <AppText variant="small" tone="secondary">
+              Not registered yet, or forgotten your password?
+            </AppText>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md }}>
+              <Link href={`/sign-up?email=${encodeURIComponent(email.trim())}`} accessibilityRole="link" testID="create-instead">
+                <AppText variant="small" tone="brand" style={{ fontWeight: '700' }}>
+                  Create an account
+                </AppText>
+              </Link>
+              <Link href={`/forgot-password?email=${encodeURIComponent(email.trim())}`} accessibilityRole="link" testID="forgot-help">
+                <AppText variant="small" tone="brand" style={{ fontWeight: '700' }}>
+                  Reset your password
+                </AppText>
+              </Link>
+            </View>
+          </View>
+        )}
         <TextField
           testID="email"
           label="Email"
@@ -70,7 +94,7 @@ export default function SignInScreen() {
           onSubmitEditing={submit}
         />
         <View style={{ alignItems: 'flex-end' }}>
-          <Link href="/forgot-password" accessibilityRole="link" testID="forgot-password">
+          <Link href={`/forgot-password?email=${encodeURIComponent(email.trim())}`} accessibilityRole="link" testID="forgot-password">
             <AppText variant="small" tone="brand" style={{ fontWeight: '600' }}>
               Forgot password?
             </AppText>
@@ -81,7 +105,7 @@ export default function SignInScreen() {
 
       <View style={{ flexDirection: 'row', justifyContent: 'center', gap: spacing.xs }}>
         <AppText tone="secondary">New to TripMate?</AppText>
-        <Link href="/sign-up" accessibilityRole="link">
+        <Link href={`/sign-up?email=${encodeURIComponent(email.trim())}`} accessibilityRole="link" testID="to-sign-up">
           <AppText tone="brand" style={{ fontWeight: '600' }}>
             Create an account
           </AppText>

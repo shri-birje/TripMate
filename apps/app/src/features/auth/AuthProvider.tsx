@@ -16,6 +16,7 @@ import {
 } from './authService';
 import { beginRecovery, cancelRecovery, finishRecovery, nextRecoveringFlag, requestPasswordReset } from './passwordRecovery';
 import { createRecoveryMarker } from './recoveryMarker';
+import { clearAvatarUrlCache } from '../profile/avatarApi';
 
 /**
  * Who is signed in, for the whole app.
@@ -66,7 +67,11 @@ const recoveryMarker = createRecoveryMarker(sessionStorage);
 function stateFromSession(session: Session | null, recovering: boolean): AuthState {
   if (!session) return { status: 'signedOut' };
   if (recovering) return { status: 'recovering' };
-  return { status: 'signedIn', userId: session.user.id, email: session.user.email ?? null };
+  return {
+    status: 'signedIn',
+    userId: session.user.id,
+    email: session.user.email ?? null,
+  };
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -126,6 +131,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         queryClient.clear(); // never leave one person's data in memory for the next
+        clearAvatarUrlCache();
         recoverySignal.seen = false;
         void recoveryMarker.clear();
       }
@@ -159,7 +165,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     if (!supabase) return NOT_CONFIGURED;
     const result = await signOutThisDevice(supabase.auth);
-    if (result.ok) queryClient.clear();
+    if (result.ok) {
+      queryClient.clear();
+      clearAvatarUrlCache();
+    }
     return result;
   }, [queryClient]);
 
@@ -174,6 +183,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     recoverySignal.seen = false;
     await recoveryMarker.clear();
     queryClient.clear();
+    clearAvatarUrlCache();
     setState({ status: 'signedOut' });
   }, [queryClient]);
 

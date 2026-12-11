@@ -1,21 +1,27 @@
 import { useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { LayoutAnimation, Platform, Pressable, View } from 'react-native';
 import { groupTripsByPhase, tripsForHomeFilter, type HomeFilter, type Trip } from '@tripmate/core';
 import { AppText } from '../../components/AppText';
 import { Banner } from '../../components/Banner';
-import { Brand } from '../../components/Brand';
 import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { Icon } from '../../components/Icon';
 import { FadeSwap, Screen } from '../../components/Screen';
-import { HomeSummary } from '../../features/trips/HomeSummary';
+import { StaggerIn } from '../../components/StaggerIn';
+import { TripListSkeleton } from '../../components/skeletons';
 import { UnderlineTabs } from '../../components/UnderlineTabs';
-import { useProfile } from '../../features/profile/profileApi';
+import { HomeChips } from '../../features/home/HomeChips';
+import { HomeHeader } from '../../features/home/HomeHeader';
+import { LongPressTripCard } from '../../features/home/LongPressTripCard';
+import { buildHomeChips, filterHomeTrips } from '../../features/home/homeFilters';
+import { HomeSummary } from '../../features/trips/HomeSummary';
+import { useCoverCleanupSweep } from '../../features/trips/tripDeletionApi';
 import { TripCard } from '../../features/trips/TripCard';
 import { useTrips } from '../../features/trips/tripApi';
 import { useLayoutMode } from '../../lib/useLayoutMode';
 import { todayIso } from '../../lib/today';
+import { useReducedMotion } from '../../theme/motion';
 import { useTheme } from '../../theme/ThemeProvider';
 import { radius, spacing } from '../../theme/tokens';
 
@@ -34,19 +40,30 @@ const EMPTY: Record<Exclude<Phase, 'all'>, { title: string; hint: string }> = {
 };
 
 /**
- * Home: a greeting, a search shortcut, and the person's trips by status. The status tabs read All | Completed | Ongoing | Upcoming
- * (All selected first). Archived trips live on their own screen (bottom navigation), so they never appear here.
+ * Home: the person's trips by status.
+ *
+ *   Phone    a compact header (search button, brand, three-dot menu). The search grows into a field, filters the trips live and offers quick
+ *            filters taken from the person's real trips (see features/home). Trip cards open a small Edit / Add expense menu on a long press.
+ *   Website  the side navigation carries the brand, so the page starts with a visible search bar (a shortcut to the Search screen).
+ *
+ * The status tabs read All | Completed | Ongoing | Upcoming (All first). Archived trips live on their own screen, so they never appear here.
  */
 export default function HomeScreen() {
   const router = useRouter();
   const { colors } = useTheme();
   const mode = useLayoutMode();
-  const { data: profile, isPending: profileLoading } = useProfile();
+  const reduced = useReducedMotion();
+  const desktop = mode === 'desktop';
+  const pullZone = useRef(320);
+  useCoverCleanupSweep(); // retries any cover-photo clean-up left over from a trip deleted earlier (one cheap read, usually empty)
   const { data: trips, isPending, error, refetch, isFetching } = useTrips();
-  const firstName = profile?.displayName.split(' ')[0];
   const [phase, setPhase] = useState<Phase>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [chipId, setChipId] = useState<string | null>(null);
 
-  const groups = useMemo(() => (trips ? groupTripsByPhase(trips, todayIso()) : null), [trips]);
+  const today = todayIso();
+  const groups = useMemo(() => (trips ? groupTripsByPhase(trips, today) : null), [trips, today]);
   const visibleCount = groups ? groups.ongoing.length + groups.upcoming.length + groups.completed.length : 0;
   const shown: Trip[] = groups ? tripsForHomeFilter(groups, phase) : [];
   const countOf = (f: Phase) => (groups ? tripsForHomeFilter(groups, f).length : 0);
@@ -55,34 +72,69 @@ export default function HomeScreen() {
   const newTrip = () => router.push('/trips/new');
   const openTrip = (tripId: string) => router.push(`/trips/${tripId}`);
 
+  // Phone search: the typed words and the active chip narrow the trips, live.
+  const chips = useMemo(() => buildHomeChips(trips ?? [], today), [trips, today]);
+  const searching = !desktop && searchOpen;
+  const results = useMemo(() => (searching && trips ? filterHomeTrips(trips, query, chipId, today) : []), [searching, trips, query, chipId, today]);
+  const smooth = useCallback(() => {
+    // the list below glides to its new height on the phone (best effort; the website and reduced motion skip it)
+    if (Platform.OS === 'web' || reduced) return;
+    try {
+      LayoutAnimation.configureNext(LayoutAnimation.create(180, 'easeInEaseOut', 'opacity'));
+    } catch {
+      /* not supported here: the list simply updates */
+    }
+  }, [reduced]);
+  const changeQuery = useCallback(
+    (q: string) => {
+      smooth();
+      setQuery(q);
+    },
+    [smooth],
+  );
+  const changeChip = useCallback(
+    (id: string | null) => {
+      smooth();
+      setChipId(id);
+    },
+    [smooth],
+  );
+  const changeOpen = useCallback(
+    (open: boolean) => {
+      setSearchOpen(open);
+      if (!open) {
+        setQuery('');
+        setChipId(null);
+      }
+    },
+    [],
+  );
+
   return (
-    <Screen>
-      <View style={{ marginTop: spacing.sm, gap: spacing.sm }}>
-        <Brand />
-        <AppText variant="title" testID="greeting">
-          {profileLoading ? 'Welcome' : `Hello, ${firstName ?? 'traveller'}`}
-        </AppText>
-      </View>
-
-      {/* The search field is a shortcut to the Search screen. */}
-      <Pressable
-        testID="home-search"
-        onPress={() => router.navigate('/search')}
-        role="button"
-        aria-label="Search your trips"
-        style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2, paddingHorizontal: spacing.md, borderRadius: radius.md, backgroundColor: colors.surface }}
-      >
-        <Icon name="search" color={colors.textSecondaryOnSurface} size={22} />
-        <AppText tone="secondary" style={{ color: colors.textSecondaryOnSurface }}>
-          Search trips
-        </AppText>
-      </Pressable>
-
-      {isPending && (
-        <AppText tone="secondary" testID="trips-loading">
-          Loading your trips…
-        </AppText>
+    <Screen liveMs={90_000} refreshZoneRef={pullZone}>
+      {desktop ? (
+        // The website: the brand is in the side navigation, so the page opens with the search bar.
+        <View testID="home-header" style={{ marginTop: spacing.sm }}>
+          <Pressable
+            testID="home-search"
+            onPress={() => router.navigate('/search')}
+            role="button"
+            aria-label="Search your trips"
+            style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2, paddingHorizontal: spacing.md, borderRadius: radius.md, backgroundColor: colors.surface }}
+          >
+            <Icon name="search" color={colors.textSecondaryOnSurface} size={22} />
+            <AppText tone="secondary" style={{ color: colors.textSecondaryOnSurface }}>
+              Search trips
+            </AppText>
+          </Pressable>
+        </View>
+      ) : (
+        <HomeHeader expanded={searchOpen} onExpandedChange={changeOpen} query={query} onQueryChange={changeQuery} />
       )}
+
+      {searching && chips.length > 0 && <HomeChips chips={chips} activeId={chipId} onChange={changeChip} />}
+
+      {isPending && <TripListSkeleton testID="trips-loading" />}
 
       {error && !trips && (
         <Card>
@@ -103,8 +155,39 @@ export default function HomeScreen() {
         </Card>
       )}
 
-      {groups && visibleCount > 0 && (
+      {/* the phone's open search: the matching trips, live */}
+      {searching && groups && visibleCount > 0 && (
+        <View testID="search-results" style={{ gap: spacing.sm + 2 }}>
+          <AppText variant="small" tone="secondary" testID="search-count" aria-live="polite">
+            {results.length === 1 ? '1 trip' : `${results.length} trips`}
+            {query.trim() !== '' || chipId ? ' match' : ''}
+          </AppText>
+          {results.length === 0 ? (
+            <Card>
+              <AppText variant="heading" testID="search-empty">
+                No trips match.
+              </AppText>
+              <AppText tone="secondary">Try a different word, or clear the filter.</AppText>
+            </Card>
+          ) : (
+            results.map((t) => (
+              <StaggerIn key={t.id} step={0} distance={6}>
+                <LongPressTripCard trip={t} onOpen={() => openTrip(t.id)} />
+              </StaggerIn>
+            ))
+          )}
+        </View>
+      )}
+
+      {!searching && groups && visibleCount > 0 && (
         <>
+          <View
+            style={{ gap: spacing.sm + 6 }}
+            onLayout={(e) => {
+              // a pull-to-refresh may start only from the header, the spending summary or the filter tabs; the trip list below is elastic only
+              pullZone.current = e.nativeEvent.layout.y + e.nativeEvent.layout.height;
+            }}
+          >
           <HomeSummary focus={focusTrip} tripIds={(trips ?? []).filter((t) => t.status !== 'archived').map((t) => t.id)} />
           <UnderlineTabs
             label="Trip status"
@@ -113,8 +196,9 @@ export default function HomeScreen() {
             value={phase}
             onChange={setPhase}
           />
+          </View>
           <FadeSwap contentKey={phase}>
-            <View testID={`section-${phase}`} style={mode === 'desktop' ? { gap: spacing.sm + 2, flexDirection: 'row', flexWrap: 'wrap' } : { gap: spacing.sm + 2 }}>
+            <View testID={`section-${phase}`} style={desktop ? { gap: spacing.sm + 2, flexDirection: 'row', flexWrap: 'wrap' } : { gap: spacing.sm + 2 }}>
               {shown.length === 0 ? (
                 <Card>
                   <AppText variant="heading" testID={`empty-${phase}`}>
@@ -124,8 +208,8 @@ export default function HomeScreen() {
                 </Card>
               ) : (
                 shown.map((t) => (
-                  <View key={t.id} style={mode === 'desktop' ? { width: '49%' } : undefined}>
-                    <TripCard trip={t} onPress={() => openTrip(t.id)} />
+                  <View key={t.id} style={desktop ? { width: '49%' } : undefined}>
+                    {desktop ? <TripCard trip={t} onPress={() => openTrip(t.id)} /> : <LongPressTripCard trip={t} onOpen={() => openTrip(t.id)} />}
                   </View>
                 ))
               )}

@@ -1,10 +1,10 @@
-import { TRIP_DESCRIPTION_MAX, currencySymbol, parseDateInput, type TripFormValues } from '@tripmate/core';
+import { TRIP_DESCRIPTION_MAX, currencySymbol, parseDateInput, type DestinationPlace, type TripFormValues } from '@tripmate/core';
 import type React from 'react';
 import { View, useWindowDimensions } from 'react-native';
 import { spacing } from '../../theme/tokens';
 import { AppText } from '../../components/AppText';
 import { TextField } from '../../components/TextField';
-import { CoverPicker } from './CoverPicker';
+import { PlaceField } from '../places/PlaceField';
 import { DateField } from './DateField';
 
 interface Props {
@@ -13,8 +13,8 @@ interface Props {
   errors: Record<string, string>;
   /** Shown in the budget hint ("in INR"). */
   currency: string;
-  /** The cover picker, shown when the screen supplies it. */
-  cover?: React.ComponentProps<typeof CoverPicker>;
+  /** The destination's chosen place (address and coordinates); omit to keep the destination a plain text field. */
+  place?: { value: DestinationPlace | null; onChange: (place: DestinationPlace | null) => void };
 }
 
 /**
@@ -23,7 +23,7 @@ interface Props {
  * screen (chosen when creating, fixed when editing). Rendered as a fragment so
  * the surrounding card lays them out exactly as before.
  */
-export function TripFormFields({ values, onChange, errors, currency, cover }: Props) {
+export function TripFormFields({ values, onChange, errors, currency, place }: Props) {
   // The real dates currently typed, if any. They steer the calendars: the end date's calendar opens on the
   // start date's month and will not offer earlier days; the start date's calendar opens on the end date's month.
   const startIso = parseDateInput(values.startDate);
@@ -51,15 +51,15 @@ export function TripFormFields({ values, onChange, errors, currency, cover }: Pr
           returnKeyType="next"
           maxLength={120}
         />,
-        <TextField
+        <PlaceField
           testID="trip-destination"
           label="Destination"
           value={values.destination}
           onChangeText={(v) => onChange('destination', v)}
+          place={place?.value ?? null}
+          onPlaceChange={(p) => place?.onChange(p)}
           error={errors.destination}
           placeholder="Goa, India"
-          autoCapitalize="words"
-          returnKeyType="next"
           maxLength={120}
         />,
       )}
@@ -111,7 +111,6 @@ export function TripFormFields({ values, onChange, errors, currency, cover }: Pr
         autoCapitalize="none"
         keyboardType="numbers-and-punctuation"
       />
-      {cover && <CoverPicker {...cover} />}
     </>
   );
 }

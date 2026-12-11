@@ -26,7 +26,6 @@ const INFO_LINKS = [
 const THEME_OPTIONS: { value: Preference; label: string }[] = [
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
-  { value: 'system', label: 'System' },
 ];
 
 /**
@@ -76,7 +75,7 @@ export default function SettingsScreen() {
           <AppText style={{ fontWeight: '600' }}>Appearance</AppText>
           <SegmentedControl label="Appearance" testIDPrefix="theme" options={THEME_OPTIONS} value={theme.preference} onChange={theme.change} />
           <AppText variant="small" tone="secondary">
-            System follows your device's Light or Dark setting. Your choice is kept on this device, including through sign-in and sign-out, and saved to your account for your other devices.
+            Your choice is kept on this device, including through sign-in and sign-out, and saved to your account for your other devices.
           </AppText>
           {theme.saveError && (
             <Banner kind="error" testID="theme-error">

@@ -1,7 +1,7 @@
 import type { SceneKind } from './sceneKind';
 
 /**
- * The short, optional introduction for new phone users: three screens, each skippable, shown once per person per device.
+ * The short, optional introduction for new people: three screens, each skippable, shown once per account (web and phone).
  * It asks for no permission, creates nothing, and never delays an invitation: if the person arrived through an invite or a claim link, it is
  * skipped so they land on the invitation. Acceptance of the legal terms is NOT part of it and cannot be skipped (see LegalGate).
  */
@@ -11,31 +11,19 @@ export const ONBOARDING_SLIDES: readonly { key: string; title: string; body: str
   { key: 'understand', title: 'Understand your spending', body: 'See where your money went on a trip, and across all your trips.', scene: 'lake' },
 ];
 
-export const onboardingKey = (userId: string) => `tripmate.onboarded.${userId}`;
-
-export interface KeyValue {
-  getItem(key: string): Promise<string | null> | string | null;
-  setItem(key: string, value: string): Promise<void> | void;
+/**
+ * When to show the introduction. The truth lives on the ACCOUNT (profiles.onboarding_completed_at, set by complete_onboarding(), so it holds on every
+ * device and after a reinstall); there is no clock rule and no per-device flag. Shown on the web and on the phone alike.
+ *   - pending is true only when the database says it has not been shown (see Profile.onboardingPending). While the profile is loading, failed to
+ *     load, or comes from a database without the update, it is false / unknown: the introduction is never guessed, never flashed, never a crash.
+ *   - Never while a password-recovery session is open (that is not signed in), never while an invitation or claim link is waiting or open, and
+ *     not again in this session once it was dismissed or deferred.
+ * Acceptance of the legal terms is a different gate (LegalGate) and is not part of this.
+ */
+export function shouldShowOnboarding(a: { signedIn: boolean; pending: boolean | null; waitingInvite: boolean; onInviteRoute: boolean; dismissed: boolean }): boolean {
+  if (!a.signedIn || a.pending !== true) return false;
+  return !a.waitingInvite && !a.onInviteRoute && !a.dismissed;
 }
 
-export function shouldShowOnboarding(a: { platform: 'web' | 'native'; signedIn: boolean; seen: boolean | null; waitingInvite: boolean }): boolean {
-  // `seen === null` = not read yet: never flash the introduction before we know
-  if (a.platform !== 'native' || !a.signedIn || a.seen === null) return false;
-  return !a.seen && !a.waitingInvite;
-}
-
-export async function readOnboardingSeen(store: KeyValue, userId: string): Promise<boolean> {
-  try {
-    return (await store.getItem(onboardingKey(userId))) === '1';
-  } catch {
-    return true; // storage unreadable: do not show it every time
-  }
-}
-
-export async function markOnboardingSeen(store: KeyValue, userId: string): Promise<void> {
-  try {
-    await store.setItem(onboardingKey(userId), '1');
-  } catch {
-    /* it may show again next time; harmless */
-  }
-}
+/** The invitation / claim-link screen: the introduction must never sit in front of it. */
+export const isInviteRoute = (pathname: string | null | undefined): boolean => typeof pathname === 'string' && /^\/join(\/|$)/.test(pathname);

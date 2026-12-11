@@ -1,9 +1,8 @@
 /**
- * Runs EVERY SQL block of section 3 of docs/M8_VERIFICATION_PLAN.md against the database built from the final migrations, so a check that
- * names something that does not exist (or has a typo) is caught here, not live. The local database has all of #1 to #17 applied, so the
- * "pre" checks give their post-application values here; the post checks must give exactly the expected values written in the plan.
+ * Regression checks on the schema built from the final migrations (#13 to #17): the repayment reversal guard, expense date window, expense scope,
+ * budgets, collaboration marker, attested repayments and the private avatars bucket. Every statement must run (so a typo in a name is caught
+ * here, not live) and the post-migration results must match the expectations below.
  */
-import { readFileSync } from 'node:fs';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newDatabase } from './harness';
@@ -16,17 +15,47 @@ afterAll(async () => {
   await db.close();
 });
 
-const plan = readFileSync(new URL('../../docs/M8_VERIFICATION_PLAN.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const section3 = plan.slice(plan.indexOf('## 3. Per migration'), plan.indexOf('## 4. Dependency security'));
-const blocks = [...section3.matchAll(/```sql\n([\s\S]*?)```/g)].map((m) => m[1]!);
-const statements = blocks
-  .flatMap((b) => b.replace(/--[^\n]*/g, '').split(';'))
-  .map((x) => x.trim())
-  .filter((x) => x.length > 0);
+/** Catalog queries (no data is read or written) checking the final schema of migrations #13 to #17. Inlined so the test needs no other file. */
+const statements: string[] = [
+  "select position('repayment_proxy_side_conflict' in pg_get_functiondef('public.repayment_reversals_guard()'::regprocedure)) > 0 as m13_applied",
+  "select to_regprocedure('public.repayment_proxy_side_conflict(uuid,uuid,uuid)') is not null as m13_helper",
+  "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'expense_check_state'",
+  "select count(*) from public.expenses e join public.trips t on t.id = e.trip_id\n where e.deleted_at is null and (e.spent_on < t.start_date - 365 or e.spent_on > t.end_date + 180)",
+  "select count(*) from public.expenses e join public.trips t on t.id = e.trip_id\n where e.deleted_at is not null and (e.spent_on < t.start_date - 365 or e.spent_on > t.end_date + 180)",
+  "select public.expense_date_in_window(date '2025-12-27', date '2026-12-27', date '2026-12-30') as edge_ok,\n       public.expense_date_in_window(date '2025-12-26', date '2026-12-27', date '2026-12-30') as one_too_early,\n       public.expense_date_in_window(date '2027-06-28', date '2026-12-27', date '2026-12-30') as late_edge_ok,\n       public.expense_date_in_window(date '2027-06-29', date '2026-12-27', date '2026-12-30') as one_too_late",
+  "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname='public' and p.proname = 'restore_expense'",
+  "select count(*) from public.expenses where scope <> 'shared'",
+  "select to_regclass('public.trip_category_budgets') is null as budgets_absent",
+  "select conname from pg_constraint where conname = 'expenses_scope_values'",
+  "select policyname from pg_policies where schemaname='public' and tablename = 'expenses'",
+  "select relname, relrowsecurity from pg_class where relname in ('trip_category_budgets','trip_member_budgets') order by relname",
+  "select count(*) from public.expenses where scope <> 'shared'",
+  "select p.proname, pg_get_function_arguments(p.oid) as args\n  from pg_proc p join pg_namespace n on n.oid = p.pronamespace\n where n.nspname = 'public' and p.proname in ('expense_check_state','update_expense','delete_expense','restore_expense','create_expense')\n order by 1",
+  "select pg_get_function_arguments('public.expense_check_state(uuid,date,text,uuid[],jsonb,boolean)'::regprocedure) like '%p_keep_date boolean DEFAULT false' as keep_date_default_false",
+  "select has_function_privilege('anon','public.create_personal_expense(uuid,uuid,text,bigint,date,text,text)','execute') as anon_can,\n       has_function_privilege('authenticated','public.create_personal_expense(uuid,uuid,text,bigint,date,text,text)','execute') as signed_in_can,\n       has_function_privilege('authenticated','public.expense_check_state(uuid,date,text,uuid[],jsonb,boolean)','execute') as keep_date_helper_open,\n       has_function_privilege('anon','public.update_expense(uuid,uuid,int,text,bigint,date,text,text,text,uuid[],jsonb,jsonb)','execute') as anon_update",
+  "select privilege_type from information_schema.role_table_grants where table_name='trip_member_budgets' and grantee='authenticated'",
+  "select count(*) as would_be_marked from (select trip_id from public.trip_members where user_id is not null group by trip_id having count(distinct user_id) >= 2) x",
+  "select to_regclass('public.trip_collaboration') is null as marker_table_absent",
+  "select count(*) from information_schema.columns where table_schema='public' and table_name='repayments' and column_name='confirmation_basis'",
+  "select count(*) as marked from public.trip_collaboration",
+  "select count(*) from public.repayments where confirmation_basis <> 'counterparty'",
+  "select column_name from information_schema.columns where table_schema='public' and table_name='repayment_reversals' and column_name='owner_applied'",
+  "select has_function_privilege('anon','public.create_attested_repayment(uuid,uuid,uuid,uuid,bigint,text,text)','execute') as anon_can,\n       has_function_privilege('authenticated','public.create_attested_repayment(uuid,uuid,uuid,uuid,bigint,text,text)','execute') as signed_in_can,\n       has_function_privilege('authenticated','public.reverse_attested_repayment(uuid,uuid,uuid,text)','execute') as undo_signed_in_can,\n       has_function_privilege('authenticated','public.repayment_owner_attest_eligible(uuid,uuid)','execute') as helper_open",
+  "select privilege_type from information_schema.role_table_grants where table_name='trip_collaboration' and grantee='authenticated'",
+  "select tgname from pg_trigger where tgname in ('trip_members_mark_collaborative','trip_collaboration_guard') order by 1",
+  "select to_regclass('storage.objects') is not null as storage_present",
+  "select count(*) from public.profiles where avatar_path is not null",
+  "select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'avatars'",
+  "select policyname, permissive, roles, cmd, qual, with_check from pg_policies where schemaname = 'storage' and tablename = 'objects'",
+  "select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'avatars'",
+  "select policyname from pg_policies where schemaname='storage' and tablename='objects' and policyname like 'avatars_%' order by 1",
+  "select conname from pg_constraint where conname = 'profiles_avatar_path_own_folder'",
+  "select count(*) from pg_policies where schemaname='storage' and tablename='objects' and permissive='PERMISSIVE'\n   and ((coalesce(qual,'') || ' ' || coalesce(with_check,'')) !~ 'bucket_id' or ((coalesce(qual,'') || ' ' || coalesce(with_check,'')) ~ 'avatars' and policyname not like 'avatars\\_%'))",
+  "select has_function_privilege('anon','public.list_trip_member_avatars(uuid)','execute') as anon_can,\n       has_function_privilege('authenticated','public.list_trip_member_avatars(uuid)','execute') as signed_in_can",
+];
 
-describe('the SQL checks in the verification plan', () => {
-  it('the plan has SQL blocks and statements to run', () => {
-    expect(blocks.length).toBeGreaterThanOrEqual(8);
+describe('final-schema SQL checks (migrations #13 to #17)', () => {
+  it('there are statements to run', () => {
     expect(statements.length).toBeGreaterThanOrEqual(30);
   });
   const results = new Map<string, Record<string, unknown>[]>();

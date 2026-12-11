@@ -106,7 +106,7 @@ describe('trip cover', () => {
     const r = await db.query<{ proname: string; args: string }>(
       `select p.proname, pg_get_function_identity_arguments(p.oid) as args from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('create_trip', 'update_trip') order by 1`);
     expect(r.rows).toHaveLength(2);
-    expect(r.rows[0]!.args).toMatch(/p_cover_key text$/);
-    expect(r.rows[1]!.args).toMatch(/p_cover_key text, p_cover_set boolean$/);
+    expect(r.rows[0]!.args).toMatch(/p_cover_key text, p_destination_address text, p_destination_lat double precision, p_destination_lng double precision$/);
+    expect(r.rows[1]!.args).toMatch(/p_cover_set boolean, p_destination_address text, p_destination_lat double precision, p_destination_lng double precision, p_destination_place_set boolean$/);
   });
 });

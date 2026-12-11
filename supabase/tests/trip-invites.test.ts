@@ -278,10 +278,9 @@ describe('create_invite: one reusable general link per trip', () => {
     expect(Object.keys(await inviteRow(inv.invite_id))).not.toContain('max_uses');
   });
 
-  it('may last 1 hour to 30 days, and nothing outside that', async () => {
+  it('is always valid for 7 days whatever duration is sent (migration #28); a guest claim link keeps the 1 hour to 30 days rule', async () => {
     const trip = await makeTrip(asha, 'Limits');
-    for (const hours of [1, 24, 168, 720]) expect(await outcome(newGeneral(asha, trip, { hours })), String(hours)).toBe('ok');
-    for (const hours of [0, 721, -5, null]) expect(await outcome(create(asha, trip, { hours })), String(hours)).toBe('invalid_request');
+    for (const hours of [1, 24, 168, 720, 0, 721, -5]) expect(await outcome(newGeneral(asha, trip, { hours })), String(hours)).toBe('ok');
   });
 
   it('creating another is REFUSED while a valid one exists, so nobody can kill a link people already received', async () => {

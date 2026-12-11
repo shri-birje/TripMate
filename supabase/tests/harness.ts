@@ -99,11 +99,21 @@ export const SUPABASE_STAND_IN = `
   alter default privileges in schema public grant all on functions to anon, authenticated;
 `;
 
-export async function newDatabase(): Promise<PGlite> {
+/**
+ * A database with every migration applied. The per-account rate limits of migration #29 are switched OFF by default (their triggers are dropped) because many
+ * suites create far more trips and expenses as one account than any person could in an hour; rate-limits.test.ts asks for them with { rateLimits: true }.
+ * Nothing else about the schema, grants or policies differs.
+ */
+export async function newDatabase(opts: { rateLimits?: boolean } = {}): Promise<PGlite> {
   const db = new PGlite();
   await db.exec(SUPABASE_STAND_IN);
   for (const file of migrationFiles()) await db.exec(readMigration(file));
+  if (!opts.rateLimits) await dropRateLimitTriggers(db);
   return db;
+}
+
+export async function dropRateLimitTriggers(db: PGlite): Promise<void> {
+  await db.exec(`do $$ declare r record; begin for r in select g.tgname, c.relname from pg_trigger g join pg_class c on c.oid = g.tgrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and g.tgname like 'rl\\_%' loop execute format('drop trigger %I on public.%I', r.tgname, r.relname); end loop; end $$`);
 }
 
 export class TestUsers {

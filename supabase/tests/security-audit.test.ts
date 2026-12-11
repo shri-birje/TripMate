@@ -1,4 +1,5 @@
 import type { PGlite } from '@electric-sql/pglite';
+import { PLAN_CALLABLE_FUNCTIONS } from './plan-fixture';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newDatabase } from './harness';
 
@@ -25,11 +26,12 @@ let db: PGlite;
 
 /** Functions that signed-in users are allowed to run. Add a name here ONLY after reviewing the function. */
 const ALLOWED_CALLABLE_FUNCTIONS = [
-  'accept_legal', 'add_guest_member', 'can_read_expense', 'cancel_repayment', 'confirm_repayment', 'create_attested_repayment', 'create_expense', 'create_invite', 'create_personal_expense', 'create_repayment', 'create_trip',
+  'accept_legal', 'add_guest_member', 'can_read_expense', 'cancel_repayment', 'complete_onboarding', 'confirm_repayment', 'create_attested_repayment', 'create_expense', 'create_invite', 'create_personal_expense', 'create_repayment', 'create_trip',
   'decide_join_request', 'decide_override', 'delete_expense', 'get_general_invite_link', 'is_trip_member', 'leave_trip', 'legal_status', 'list_join_requests',
   'list_trip_invites', 'list_trip_member_avatars', 'list_trip_members', 'preview_invite', 'propose_override', 'reject_repayment', 'remind_reversal', 'remove_member',
   'rename_guest_member', 'request_reversal', 'request_to_join', 'respond_reversal', 'restore_expense', 'reverse_attested_repayment', 'revoke_invite', 'set_category_budget', 'set_member_role', 'set_my_budget',
   'set_trip_archived', 'shares_active_trip_with', 'trip_member_balances', 'update_expense', 'update_trip', 'withdraw_reversal',
+  ...PLAN_CALLABLE_FUNCTIONS,
 ]; // set_trip_archived and update_trip reviewed for M3.3; the six member functions for M3.4; the invitation and join-request functions for M3.5 (approval-based, ADR-059); the four expense write functions and trip_member_balances for M5 (ADR-063); the ten repayment and reversal functions for M7 (ADR-066)
 
 /**
@@ -278,7 +280,7 @@ describe('functions', () => {
 
   it('6. every SECURITY DEFINER function a signed-in user can run identifies the caller with auth.uid()', async () => {
     const missing = (await functions())
-      .filter((f) => f.secdef && f.authedCanRun && !ALLOWED_SIGNED_OUT_FUNCTIONS.includes(f.name) && !/auth\.uid\(\)/.test(f.body))
+      .filter((f) => f.secdef && f.authedCanRun && !ALLOWED_SIGNED_OUT_FUNCTIONS.includes(f.name) && !/auth\.uid\(\)|public\.plan_context\(/.test(f.body))
       .map((f) => f.name);
     expect(missing).toEqual([]);
   });

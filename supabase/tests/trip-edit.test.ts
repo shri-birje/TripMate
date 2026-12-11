@@ -1,4 +1,5 @@
 import type { PGlite } from '@electric-sql/pglite';
+import { PLAN_CALLABLE_FUNCTIONS } from './plan-fixture';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { TestUsers, newDatabase } from './harness';
 
@@ -461,7 +462,7 @@ describe('the helper and the trigger function are closed to the app', () => {
     const fns = (await db.query<{ proname: string }>(
       `select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and has_function_privilege('authenticated', p.oid, 'EXECUTE') order by 1`,
     )).rows.map((r) => r.proname);
-    expect(fns).toEqual(['accept_legal', 'add_guest_member', 'can_read_expense', 'cancel_repayment', 'confirm_repayment', 'create_attested_repayment', 'create_expense', 'create_invite', 'create_personal_expense', 'create_repayment', 'create_trip', 'decide_join_request', 'decide_override', 'delete_expense', 'get_general_invite_link', 'is_trip_member', 'leave_trip', 'legal_status', 'list_join_requests', 'list_trip_invites', 'list_trip_member_avatars', 'list_trip_members', 'preview_invite', 'propose_override', 'reject_repayment', 'remind_reversal', 'remove_member', 'rename_guest_member', 'request_reversal', 'request_to_join', 'respond_reversal', 'restore_expense', 'reverse_attested_repayment', 'revoke_invite', 'set_category_budget', 'set_member_role', 'set_my_budget', 'set_trip_archived', 'shares_active_trip_with', 'trip_member_balances', 'update_expense', 'update_trip', 'withdraw_reversal']);
+    expect(fns).toEqual([...PLAN_CALLABLE_FUNCTIONS, 'accept_legal', 'add_guest_member', 'can_read_expense', 'cancel_repayment', 'complete_onboarding', 'confirm_repayment', 'create_attested_repayment', 'create_expense', 'create_invite', 'create_personal_expense', 'create_repayment', 'create_trip', 'decide_join_request', 'decide_override', 'delete_expense', 'get_general_invite_link', 'is_trip_member', 'leave_trip', 'legal_status', 'list_join_requests', 'list_trip_invites', 'list_trip_member_avatars', 'list_trip_members', 'preview_invite', 'propose_override', 'reject_repayment', 'remind_reversal', 'remove_member', 'rename_guest_member', 'request_reversal', 'request_to_join', 'respond_reversal', 'restore_expense', 'reverse_attested_repayment', 'revoke_invite', 'set_category_budget', 'set_member_role', 'set_my_budget', 'set_trip_archived', 'shares_active_trip_with', 'trip_member_balances', 'update_expense', 'update_trip', 'withdraw_reversal'].sort());
   });
 
   it('direct writes to trips are still denied for everyone, including administrators', async () => {

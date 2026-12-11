@@ -11,6 +11,7 @@ Both buckets (`avatars`, `trip-covers`) are **private**: no public URL, no anony
 | Path shape (`<owner>/<uuid>.jpg`), no nesting, no other extension | Storage insert policy + `trips_cover_image_path_own_folder` constraint | **Yes** |
 | Per-trip cover files (4), avatar folder (8), cover files per account (24), 20 uploads/hour | Storage policies (#27, #29) with a per-account advisory lock so simultaneous uploads cannot both pass | **Yes** |
 | Real image content, dimensions, re-encoding, EXIF/GPS stripping | **The app**: the chosen photo is decoded, cropped and re-encoded to a fixed-size JPEG (256 px avatar, 1280×720 cover) with `expo-image-manipulator`, which drops EXIF/GPS and the original resolution | **No.** A modified client can upload any bytes up to the size limit. This is client-side validation, not a server guarantee. |
+| Real content, dimensions, GPS data | The **validate-upload** Edge Function (`supabase/functions/validate-upload`, set up as in DEPLOYMENT.md) reads the stored bytes after every upload and deletes anything that is not a complete JPEG within sane dimensions or that carries GPS data, clearing any pointer to it | **Yes, once deployed** (a short window exists between the upload and the check; the file is private to the trip until then) |
 | Malformed images / decompression abuse | Phones decode only the re-encoded file; a hostile file uploaded by a modified client is stored but only ever *shown* to people who can already see that trip/profile, by their own image decoder | **Residual risk** (below) |
 
 ## Free-tier approach assessed

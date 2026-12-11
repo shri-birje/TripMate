@@ -87,7 +87,7 @@ npm run ui:check       # Playwright against a simulated Supabase (needs Chromium
 ## Limitations
 
 - Not deployed yet, and not yet verified on a physical Android device or against concurrent real database sessions; those checks are tracked in [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md).
-- Open launch items: server-side image validation, a Content-Security-Policy, an edge rate limit for the signed-out invitation preview, and a verified backup and restore routine.
+- Open launch items: a verified backup and restore routine, real concurrent-session verification, and the choices listed in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (server-side image validation setup, CAPTCHA only if abuse appears, no per-visitor limit on the signed-out invitation preview).
 - A trip's currency is fixed at creation. Maps, bookings, notifications, offline mode, payment-gateway settlement and account deletion are not implemented.
 - Changes made by other members appear within about 30 seconds (polling, not Realtime).
 

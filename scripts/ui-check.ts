@@ -206,6 +206,10 @@ interface FakeBackend {
   signIn: 'ok' | 'invalid_credentials';
   /** Password recovery: the one-time code the fake accepts ('ok'), and whether saving a new password fails. */
   recoveryCode: 'ok' | 'bad';
+  /** Email-link tokens (token-hash flow): 'ok' accepts one use; 'expired' refuses all; a used token is refused afterwards. */
+  tokenVerify: 'ok' | 'expired';
+  /** Every verification the server was asked for, by purpose (recovery, signup, email_change). */
+  verifies: string[];
   updateUserFails: boolean;
   passwordChanges?: number;
   /** Make the logout request fail like a lost connection (signing out of this device must still work). */
@@ -299,6 +303,8 @@ function newBackend(): FakeBackend {
     failProfileWrites: false,
     signIn: 'ok',
     recoveryCode: 'ok',
+    tokenVerify: 'ok',
+    verifies: [],
     updateUserFails: false,
     legal: 'accepted',
     unexpected: [],
@@ -494,7 +500,13 @@ async function installFakeSupabase(context: BrowserContext, backend: FakeBackend
     if (url.pathname === '/auth/v1/logout') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } });
     // ---- password recovery (Supabase's own endpoints; the answer is the same for every address)
     if (url.pathname === '/auth/v1/recover' && method === 'POST') return json(200, {});
-    if (url.pathname === '/auth/v1/verify' && method === 'POST') return json(200, {});
+    if (url.pathname === '/auth/v1/verify' && method === 'POST') {
+      backend.verifies.push(String(body?.type));
+      const wellFormed = /^[A-Za-z0-9._~-]{16,200}$/.test(String(body?.token_hash ?? ''));
+      if (!wellFormed || backend.tokenVerify !== 'ok') return json(403, { code: 403, error_code: 'otp_expired', msg: 'Token has expired or is invalid' });
+      backend.tokenVerify = 'expired'; // single use: the server consumes it
+      return json(200, sessionPayload());
+    }
     if (url.pathname === '/auth/v1/token' && url.searchParams.get('grant_type') === 'pkce') {
       return backend.recoveryCode === 'ok' ? json(200, sessionPayload()) : json(400, { code: 400, error_code: 'flow_state_not_found', msg: 'No valid flow state found' });
     }
@@ -8587,6 +8599,94 @@ async function designShots(browser: Awaited<ReturnType<typeof chromium.launch>>)
  * a restart during recovery, and the broken-link cases. Uses Supabase's own endpoints (faked here), never a real account or email.
  * The one-time verifier is created the way a real person creates it: by asking for the link in the SAME browser.
  */
+
+/** Email links (token-hash flow): a link requested on one device and opened on another. Nothing is verified on arrival; the person taps once; the token is removed from the address; expired, reused and wrong-purpose links are refused; confirmation signs nobody in. */
+async function tokenLinkFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
+  console.log('\n=== Email links (token hash, cross-device) ===');
+  const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
+  try {
+    const TOKEN = 'c'.repeat(64);
+    const phone = () => browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const open = async (backend: FakeBackend, path: string) => {
+      const ctx = await phone(); // a separate browser context: no PKCE verifier from the laptop, exactly as on another device
+      await installFakeSupabase(ctx, backend);
+      const page = await ctx.newPage();
+      await page.goto(`${BASE}${path}`);
+      return { ctx, page };
+    };
+
+    // A. the reset link from another device: Continue first, verify once, token removed from the address, form, not signed in
+    {
+      const backend = newBackend();
+      const { ctx, page } = await open(backend, `/reset-password?token_hash=${TOKEN}&type=recovery`);
+      await byId(page, 'continue-reset').waitFor({ timeout: 20000 });
+      await page.waitForTimeout(800);
+      check('a reset link opened on another device verifies NOTHING on arrival (email scanners cannot use it)', backend.verifies.length === 0);
+      check('the token is removed from the address bar', !page.url().includes('token_hash') && !page.url().includes(TOKEN));
+      await byId(page, 'continue-reset').click();
+      await byId(page, 'new-password').waitFor({ timeout: 20000 });
+      check('one tap verifies it once, for the recovery purpose only', backend.verifies.length === 1 && backend.verifies[0] === 'recovery', JSON.stringify(backend.verifies));
+      check('then the new-password form opens, and the person is not signed in (no Home)', (await byId(page, 'home-header').count()) === 0);
+      await ctx.close();
+    }
+
+    // B. an expired or already used link is refused with the plain message, and can not be retried with the same token
+    {
+      const backend = newBackend();
+      backend.tokenVerify = 'expired';
+      const { ctx, page } = await open(backend, `/reset-password?token_hash=${TOKEN}&type=recovery`);
+      await byId(page, 'continue-reset').click();
+      await byId(page, 'link-problem').waitFor({ timeout: 20000 });
+      check('an expired or used link says so, and offers a new link (no retry of the same token)', /expired or was already used/.test(await byId(page, 'link-problem').innerText()) && (await byId(page, 'request-new').count()) === 1 && (await byId(page, 'continue-reset').count()) === 0);
+      await ctx.close();
+    }
+
+    // C. a link of another purpose on the reset page is refused before anything is sent
+    {
+      const backend = newBackend();
+      const { ctx, page } = await open(backend, `/reset-password?token_hash=${TOKEN}&type=signup`);
+      await byId(page, 'link-problem').waitFor({ timeout: 20000 });
+      check('a confirmation link is never accepted as a password reset (and nothing is sent)', (await byId(page, 'continue-reset').count()) === 0 && backend.verifies.length === 0);
+      await ctx.close();
+    }
+
+    // D. the confirmation link: confirms without signing anyone in on this device
+    {
+      const backend = newBackend();
+      backend.profile = { ...backend.profile, onboarding_completed_at: '2026-11-18T00:00:00Z' };
+      const { ctx, page } = await open(backend, `/confirm-email?token_hash=${TOKEN}&type=signup`);
+      await byId(page, 'confirm').waitFor({ timeout: 20000 });
+      await page.waitForTimeout(600);
+      check('a confirmation link verifies NOTHING on arrival, and its token leaves the address bar', backend.verifies.length === 0 && !page.url().includes(TOKEN));
+      await byId(page, 'confirm').click();
+      await byId(page, 'confirmed').waitFor({ timeout: 20000 });
+      check('one tap confirms the address for the signup purpose', backend.verifies.length === 1 && backend.verifies[0] === 'signup');
+      check('confirming does NOT sign this device in (no Home, a sign-in button instead)', (await byId(page, 'home-header').count()) === 0 && (await byId(page, 'go-sign-in').count()) === 1);
+      await ctx.close();
+    }
+
+    // E. an expired confirmation link, and a reset link opened as a confirmation
+    {
+      const backend = newBackend();
+      backend.tokenVerify = 'expired';
+      const { ctx, page } = await open(backend, `/confirm-email?token_hash=${TOKEN}&type=signup`);
+      await byId(page, 'confirm').click();
+      await byId(page, 'confirm-problem').waitFor({ timeout: 20000 });
+      check('an expired confirmation link says so plainly', /expired or was already used/.test(await byId(page, 'confirm-problem').innerText()));
+      await ctx.close();
+    }
+    {
+      const backend = newBackend();
+      const { ctx, page } = await open(backend, `/confirm-email?token_hash=${TOKEN}&type=recovery`);
+      await byId(page, 'confirm-problem').waitFor({ timeout: 20000 });
+      check('a reset link is never accepted as a confirmation', (await byId(page, 'confirm').count()) === 0 && backend.verifies.length === 0);
+      await ctx.close();
+    }
+  } finally {
+    site.stop();
+  }
+}
+
 async function recoveryFlows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
   console.log('\nY. Password recovery (forgot password, reset link, new password)');
   const site = await startWebsite({ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: DUMMY_PUBLISHABLE_KEY, EXPO_PUBLIC_SUPABASE_URL: SUPABASE_URL });
@@ -10106,6 +10206,7 @@ function registry(browser: Awaited<ReturnType<typeof chromium.launch>>): [string
     ['A', 'Setup screens', () => setupScreens(browser)],
     ['A', 'Account flows (signed-out)', () => accountFlows(browser)],
     ['Y', 'Password recovery', () => recoveryFlows(browser)],
+    ['YT', 'Email links (cross-device)', () => tokenLinkFlows(browser)],
     ['F', 'Sign-out and account switching', () => signOutFlows(browser)],
     ['D', 'Sign-in, session, profile, theme', () => signedInFlows(browser)],
     ['E', 'Trips list and create', () => tripFlows(browser)],
@@ -10142,7 +10243,7 @@ function registry(browser: Awaited<ReturnType<typeof chromium.launch>>): [string
   ];
 }
 /** The default full run: every registered scenario (including C, H, J2, the Plan scenarios PO/PL/PT and the Z screenshot tool, which now has real assertions). */
-const FULL_RUN_KEYS = ['A', 'Y', 'F', 'D', 'E', 'DT', 'ED', 'DA', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'G', 'ON', 'J', 'J2', 'C', 'TD', 'LS', 'H', 'PO', 'PL', 'PT', 'Z'];
+const FULL_RUN_KEYS = ['A', 'Y', 'YT', 'F', 'D', 'E', 'DT', 'ED', 'DA', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'G', 'ON', 'J', 'J2', 'C', 'TD', 'LS', 'H', 'PO', 'PL', 'PT', 'Z'];
 
 /** Home in Light and Dark at phone, tablet and website widths (UI_ONLY=J2): header rules by layout, plus screenshots of search, the three-dot menu and the long-press menu. */
 async function phoneHomeShots(browser: Awaited<ReturnType<typeof chromium.launch>>) {

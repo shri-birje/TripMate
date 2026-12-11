@@ -19,7 +19,7 @@
     "ui:check": "tsx scripts/ui-check.ts",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "build:web": "npm run export:web --workspace @tripmate/app"
+    "build:web": "npm run export:web --workspace @tripmate/app && node scripts/spa-fallback.mjs apps/app/dist"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

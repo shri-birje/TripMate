@@ -24,6 +24,10 @@ function api(over: Partial<RecoveryApi> = {}): RecoveryApi & { calls: string[] }
       calls.push('reset');
       return { error: null };
     }),
+    verifyOtp: vi.fn(async () => {
+      calls.push('verify');
+      return { data: { session: { ok: true } }, error: null };
+    }),
     exchangeCodeForSession: vi.fn(async () => {
       calls.push('exchange');
       return { data: { session: { ok: true } }, error: null };

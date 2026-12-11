@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 /** The production headers (Cloudflare Pages reads apps/app/public/_headers) must stay in step with the page they protect. */
@@ -27,7 +27,10 @@ describe('production security headers', () => {
     expect(headers).toMatch(/\/_expo\/static\/\*\n  Cache-Control: public, max-age=31536000, immutable/);
     expect(headers).not.toMatch(/\/index\.html[\s\S]*immutable/);
   });
-  it('serves every unknown path as the app (deep links such as /join/<token> and /reset-password)', () => {
-    expect(read('_redirects').trim()).toBe('/*  /index.html  200');
+  it('deep links are served the app by a 404.html copy of index.html (no redirect rule, which Cloudflare reports as a loop)', () => {
+    expect(fs.existsSync(new URL('../../public/_redirects', import.meta.url))).toBe(false);
+    const build = readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8');
+    expect(build).toContain('node scripts/spa-fallback.mjs apps/app/dist');
+    expect(readFileSync(new URL('../../../../scripts/spa-fallback.mjs', import.meta.url), 'utf8')).toContain('404.html');
   });
 });

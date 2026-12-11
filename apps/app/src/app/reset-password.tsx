@@ -1,7 +1,7 @@
 import { PASSWORD_MIN } from '@tripmate/core';
 import * as Linking from 'expo-linking';
 import { Link, useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, View } from 'react-native';
 import { AppText } from '../components/AppText';
 import { Banner } from '../components/Banner';
@@ -15,6 +15,13 @@ import { spacing } from '../theme/tokens';
 
 /** One-time codes already handed to the exchange in this run (a re-render or a repeated link event must not use a code twice). */
 const attempted = new Set<string>();
+/**
+ * The email-link token, kept in memory once it has been read from the address, so the address can be replaced with the bare page (the token must not
+ * stay in the address bar). In memory only: a reload after the first read asks the person to open the link again.
+ */
+let carriedToken: string | null = null;
+/** Set once the address has been replaced with the bare page (see the effect below). */
+let addressCleaned = false;
 
 /**
  * Where a password-reset link returns to.
@@ -26,7 +33,7 @@ const attempted = new Set<string>();
  * The address is read only to decide which message to show; the code is never displayed or logged.
  */
 export default function ResetPasswordScreen() {
-  const { state, beginPasswordRecovery, completePasswordRecovery, cancelPasswordRecovery } = useAuth();
+  const { state, beginPasswordRecovery, beginTokenPasswordRecovery, completePasswordRecovery, cancelPasswordRecovery } = useAuth();
   const router = useRouter();
   const linkingUrl = Linking.useLinkingURL();
   const url = Platform.OS === 'web' ? (typeof window !== 'undefined' ? window.location.href : null) : linkingUrl;
@@ -41,6 +48,31 @@ export default function ResetPasswordScreen() {
 
   const recovering = state.status === 'recovering';
   const phoneCode = Platform.OS !== 'web' && landing.kind === 'code' ? landing.code : null;
+  if (landing.kind === 'token') carriedToken = landing.tokenHash;
+  const tokenHash = carriedToken;
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [tokenProblem, setTokenProblem] = useState<string | null>(null);
+  // The token is now in memory: replace the address with the bare page so it is not left in the address bar, history, screenshots or referrers.
+  useEffect(() => {
+    if (addressCleaned || landing.kind !== 'token' || Platform.OS !== 'web') return;
+    addressCleaned = true; // once for the whole run: the page remounts when the address changes, and must not replace it again
+    router.replace('/reset-password');
+  }, [landing.kind, router]);
+
+  // Verified only after the person taps Continue (never on arrival), so a link scanner that opens the email cannot use it up.
+  async function continueWithToken() {
+    if (!tokenHash || tokenBusy || attempted.has(tokenHash)) return; // a second tap or a repeated event never sends the token twice
+    attempted.add(tokenHash);
+    setTokenBusy(true);
+    setTokenProblem(null);
+    const r = await beginTokenPasswordRecovery(tokenHash);
+    setTokenBusy(false);
+    if (r.ok) carriedToken = null;
+    else {
+      if (r.message !== EXPIRED_LINK) attempted.delete(tokenHash); // a network problem may be retried; an expired or used link may not
+      setTokenProblem(r.message);
+    }
+  }
 
   // Phone: exchange the one-time code once.
   useEffect(() => {
@@ -113,6 +145,37 @@ export default function ResetPasswordScreen() {
           <Button testID="submit" label="Update password" onPress={submit} loading={busy} />
           <Button testID="cancel" variant="ghost" label="Cancel" onPress={cancel} disabled={busy} />
         </Card>
+      </AuthShell>
+    );
+  }
+
+  if (tokenHash && !recovering) {
+    const dead = tokenProblem === EXPIRED_LINK;
+    return (
+      <AuthShell title="Reset your password" subtitle="Continue to choose a new password." nativeTitle="TripMate" nativeSubtitle="Continue to choose a new password.">
+        <Card>
+          {tokenProblem ? (
+            <Banner kind="error" testID="link-problem">
+              {tokenProblem}
+            </Banner>
+          ) : (
+            <AppText tone="secondary" testID="token-explain">
+              Tap Continue to open the reset. TripMate checks the link only when you tap it, so an email scanner cannot use it up.
+            </AppText>
+          )}
+          {dead ? (
+            <Button testID="request-new" label="Request a new link" onPress={() => router.replace('/forgot-password')} />
+          ) : (
+            <Button testID="continue-reset" label="Continue" onPress={() => void continueWithToken()} loading={tokenBusy} />
+          )}
+        </Card>
+        <View style={{ flexDirection: 'row', justifyContent: 'center', gap: spacing.xs }}>
+          <Link href="/sign-in" accessibilityRole="link">
+            <AppText tone="brand" style={{ fontWeight: '600' }}>
+              Back to sign in
+            </AppText>
+          </Link>
+        </View>
       </AuthShell>
     );
   }

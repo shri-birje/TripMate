@@ -2,6 +2,7 @@ import { validate, NewPasswordSchema, PasswordResetRequestSchema } from '@tripma
 import { friendlyAuthError, type AuthErrorLike } from './authErrors';
 import type { AuthResult } from './authService';
 import { addressParams, sameDestination, splitAddress } from './callbackAddress';
+import { readTokenLink } from './authLinks';
 
 /**
  * Password recovery, through Supabase Auth only (resetPasswordForEmail, the PKCE code exchange, updateUser). No custom token system.
@@ -21,6 +22,7 @@ import { addressParams, sameDestination, splitAddress } from './callbackAddress'
 export interface RecoveryApi {
   resetPasswordForEmail(email: string, options: { redirectTo: string }): PromiseLike<{ error: AuthErrorLike | null }>;
   exchangeCodeForSession(code: string): PromiseLike<{ data: { session: unknown | null }; error: AuthErrorLike | null }>;
+  verifyOtp(params: { token_hash: string; type: 'recovery' }): PromiseLike<{ data: { session: unknown | null }; error: AuthErrorLike | null }>;
   updateUser(attributes: { password: string }): PromiseLike<{ error: AuthErrorLike | null }>;
   signOut(args?: { scope?: 'local' | 'global' | 'others' }): PromiseLike<{ error: AuthErrorLike | null }>;
 }
@@ -38,7 +40,7 @@ const SAME_PASSWORD = 'That is already your password. Choose a different one.';
 const isVerifierMissing = (e: AuthErrorLike) => e.name === 'AuthPKCECodeVerifierMissingError' || /code verifier/i.test(e.message ?? '');
 const isSessionMissing = (e: AuthErrorLike) =>
   e.name === 'AuthSessionMissingError' || e.code === 'session_not_found' || e.code === 'refresh_token_not_found' || e.code === 'no_authorization';
-const EXPIRED_CODES = new Set(['otp_expired', 'flow_state_expired', 'flow_state_not_found', 'bad_code_verifier', 'validation_failed']);
+const EXPIRED_CODES = new Set(['otp_expired', 'flow_state_expired', 'flow_state_not_found', 'bad_code_verifier', 'validation_failed', 'otp_disabled']);
 
 // ------------------------------------------------------------------------------------------------ 1. ask for the email
 
@@ -61,6 +63,7 @@ export async function requestPasswordReset(api: RecoveryApi, input: unknown, red
 
 export type RecoveryLanding =
   | { kind: 'code'; code: string }
+  | { kind: 'token'; tokenHash: string } // the email-link flow: works on any device; verified only when the person taps Continue
   | { kind: 'link_error'; reason: 'expired' | 'other' }
   | { kind: 'none' } // the page was opened without a link (typed address, bookmark)
   | { kind: 'invalid' }; // another address, another path, or a malformed code
@@ -77,6 +80,9 @@ export function parseRecoveryLanding(returned: string | null | undefined, redire
     const expired = params.get('error_code') === 'otp_expired' || /expired|invalid/i.test(params.get('error_description') ?? '');
     return { kind: 'link_error', reason: expired ? 'expired' : 'other' };
   }
+  const token = readTokenLink(params, 'recovery');
+  if (token === 'invalid') return { kind: 'invalid' };
+  if (token) return { kind: 'token', tokenHash: token.tokenHash };
   const code = params.get('code');
   if (!code) return got.query || got.fragment ? { kind: 'invalid' } : { kind: 'none' };
   if (code.length > 512 || !/^[A-Za-z0-9._~-]+$/.test(code)) return { kind: 'invalid' };
@@ -99,6 +105,25 @@ export async function beginRecovery(api: RecoveryApi, code: string): Promise<Aut
   } catch (e) {
     const err = e as AuthErrorLike;
     if (isVerifierMissing(err)) return { ok: false, message: UNUSABLE_HERE };
+    return { ok: false, message: friendlyAuthError({ name: err?.name, message: err?.message }) };
+  }
+}
+
+/**
+ * Token-hash link (any device): verifies the one-time token for a recovery session. Called only after the person taps Continue. An expired, used or
+ * unknown token is refused by the server and reported as an expired link.
+ */
+export async function verifyRecoveryLink(api: RecoveryApi, tokenHash: string): Promise<AuthResult<'ready'>> {
+  try {
+    const { data, error } = await api.verifyOtp({ token_hash: tokenHash, type: 'recovery' });
+    if (error) {
+      if ((error.code && EXPIRED_CODES.has(error.code)) || /expired|invalid|already/i.test(error.message ?? '')) return { ok: false, message: EXPIRED_LINK };
+      return { ok: false, message: friendlyAuthError(error) };
+    }
+    if (!data.session) return { ok: false, message: EXPIRED_LINK };
+    return { ok: true, outcome: 'ready' };
+  } catch (e) {
+    const err = e as AuthErrorLike;
     return { ok: false, message: friendlyAuthError({ name: err?.name, message: err?.message }) };
   }
 }

@@ -84,6 +84,8 @@ function RouteGuard() {
         <Stack.Screen name="auth-callback" />
         {/* where a password-reset link returns to: open to everyone, because the person is signed out (or in recovery), never signed in */}
         <Stack.Screen name="reset-password" />
+        {/* where a confirmation (or email-change) link goes: confirms the address on the server without signing anyone in on this device */}
+        <Stack.Screen name="confirm-email" />
         <Stack.Screen name="info/[page]" />
       </Stack>
   );

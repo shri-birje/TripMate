@@ -14,7 +14,7 @@ import {
   type AuthResult,
   type SignUpOutcome,
 } from './authService';
-import { beginRecovery, cancelRecovery, finishRecovery, nextRecoveringFlag, requestPasswordReset } from './passwordRecovery';
+import { beginRecovery, cancelRecovery, finishRecovery, nextRecoveringFlag, requestPasswordReset, verifyRecoveryLink } from './passwordRecovery';
 import { createRecoveryMarker } from './recoveryMarker';
 import { clearAvatarUrlCache } from '../profile/avatarApi';
 
@@ -49,6 +49,8 @@ interface AuthContextValue {
   requestPasswordReset: (input: unknown) => Promise<AuthResult<'sent'>>;
   /** Phone: exchanges the one-time code from the reset link for the recovery session. (The website's client does this by itself.) */
   beginPasswordRecovery: (code: string) => Promise<AuthResult<'ready'>>;
+  /** Any device: verifies the token from an email reset link (after the person taps Continue). Starts a recovery session, never a signed-in one. */
+  beginTokenPasswordRecovery: (tokenHash: string) => Promise<AuthResult<'ready'>>;
   /** Sets the new password and ends every session of the account; the person then signs in again. */
   completePasswordRecovery: (input: unknown) => Promise<AuthResult<'updated'>>;
   /** Leaves the recovery session without changing anything. */
@@ -192,6 +194,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return beginRecovery(supabase.auth, code);
   }, []);
 
+  const beginTokenPasswordRecovery = useCallback(async (tokenHash: string) => {
+    if (!supabase) return NOT_CONFIGURED;
+    // The flag is set BEFORE the token is verified, so the session that verification creates is recorded as a recovery session and never as signed in.
+    recoveringRef.current = true;
+    await recoveryMarker.mark();
+    const result = await verifyRecoveryLink(supabase.auth, tokenHash);
+    if (result.ok) setState({ status: 'recovering' });
+    else {
+      recoveringRef.current = false;
+      await recoveryMarker.clear();
+    }
+    return result;
+  }, []);
+
   const completePasswordRecovery = useCallback(
     async (input: unknown) => {
       if (!supabase) return NOT_CONFIGURED;
@@ -218,10 +234,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInWithGoogle,
       requestPasswordReset: requestReset,
       beginPasswordRecovery,
+      beginTokenPasswordRecovery,
       completePasswordRecovery,
       cancelPasswordRecovery,
     }),
-    [state, signUp, signIn, signOut, signInWithGoogle, requestReset, beginPasswordRecovery, completePasswordRecovery, cancelPasswordRecovery],
+    [state, signUp, signIn, signOut, signInWithGoogle, requestReset, beginPasswordRecovery, beginTokenPasswordRecovery, completePasswordRecovery, cancelPasswordRecovery],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

@@ -1,5 +1,5 @@
 import { SUPPORTED_CURRENCIES } from './currency';
-import { TripCreateSchema, type Trip, type TripCreateInput } from './trip';
+import { TripCreateSchema, type DestinationPlace, type Trip, type TripCreateInput } from './trip';
 import type { TripDetails } from './tripDetails';
 import { validate, type ValidationResult } from './validation';
 
@@ -26,10 +26,13 @@ export interface TripFormValues {
 }
 
 /** Validates an edit with the same rules as Create. `tripCurrency` is the trip's own, unchanged currency. */
-export function validateTripEdit(form: TripFormValues, tripCurrency: string): ValidationResult<TripEditInput> {
+export function validateTripEdit(form: TripFormValues, tripCurrency: string, place?: DestinationPlace | null): ValidationResult<TripEditInput> {
   // If the stored currency is not one the Create rules know, use a placeholder: it is discarded below, never saved.
   const probe = (SUPPORTED_CURRENCIES as readonly string[]).includes(tripCurrency) ? tripCurrency : 'INR';
-  const result = validate(TripCreateSchema, { ...form, currency: probe });
+  // place: undefined = leave the stored place unchanged; null = clear it; an object = set it.
+  const placeFields =
+    place === undefined ? {} : place === null ? { destinationAddress: null, destinationLat: null, destinationLng: null } : { destinationAddress: place.address, destinationLat: place.lat, destinationLng: place.lng };
+  const result = validate(TripCreateSchema, { ...form, ...placeFields, currency: probe });
   if (!result.ok) return result;
   const { currency: _discarded, ...rest } = result.data;
   void _discarded;
@@ -49,6 +52,15 @@ export function updateTripRpcArgs(tripId: string, expectedVersion: number, edit:
     p_budget_minor: edit.budgetMinor,
     // coverKey undefined = leave unchanged (p_cover_set false); null = back to automatic; a key = set it.
     ...(edit.coverKey !== undefined ? { p_cover_key: edit.coverKey, p_cover_set: true } : {}),
+    // Place data undefined = leave unchanged (p_destination_place_set false); otherwise set it (nulls clear it).
+    ...(edit.destinationAddress !== undefined || edit.destinationLat !== undefined || edit.destinationLng !== undefined
+      ? {
+          p_destination_address: edit.destinationAddress ?? null,
+          p_destination_lat: edit.destinationLat ?? null,
+          p_destination_lng: edit.destinationLng ?? null,
+          p_destination_place_set: true,
+        }
+      : {}),
   };
 }
 

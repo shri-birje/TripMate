@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Repayment } from './repayment';
-import { confirmationRoute, countByStatus, filterByStatus, groupPending, parseRepaymentFilter } from './repaymentOrganise';
+import { confirmationRoute, countByStatus, filterByStatus, groupPending, parseRepaymentFilter, pendingNextStep } from './repaymentOrganise';
 import type { TripDetails, TripMember } from './tripDetails';
 
 const m = (id: string, name: string, userId: string | null, role: 'admin' | 'member' = 'member'): TripMember => ({ id, userId, displayName: name, role, status: 'active', joinedAt: '2026-11-01T00:00:00Z', isGuest: userId === null });
@@ -64,5 +64,56 @@ describe('confirmationRoute (R1 to R4b, sole-admin cases)', () => {
   });
   it('a guest receiver with only the recording admin: none (guest to guest, sole admin)', () => {
     expect(confirmationRoute(det([asha, gita, hari]), { from: 'hari', to: 'gita', createdBy: 'asha' }).kind).toBe('none');
+  });
+});
+
+describe('pendingNextStep (plain-language next step; the rules are unchanged)', () => {
+  const mk = (id: string, userId: string | null, role: 'admin' | 'member', name = id) => ({ id, userId, role, displayName: name, isGuest: userId === null, status: 'active' }) as never;
+  const d = (members: unknown[], status = 'active') => ({ trip: { id: 't', status }, members, formerMembers: [] }) as never;
+  const rep = (over: Record<string, unknown>) => ({ id: 'r', status: 'pending', fromMemberId: 'a', toMemberId: 'g', createdBy: 'a', ...over }) as never;
+  it('is null unless pending', () => {
+    expect(pendingNextStep(d([mk('a', 'ua', 'admin')]), 'ua', rep({ status: 'confirmed' }))).toBeNull();
+  });
+  it('registered receiver: the receiver is told to confirm, the payer is told who they wait for', () => {
+    const det = d([mk('a', 'ua', 'admin', 'Asha'), mk('b', 'ub', 'member', 'Ravi')]);
+    const r = rep({ fromMemberId: 'a', toMemberId: 'b', createdBy: 'a' });
+    expect(pendingNextStep(det, 'ub', r)?.kind).toBe('you_decide');
+    const p = pendingNextStep(det, 'ua', r)!;
+    expect(p.kind).toBe('waiting_receiver');
+    expect(p.headline).toBe('Waiting for Ravi to confirm');
+    expect(p.detail).toContain('you can cancel it');
+  });
+  it('guest receiver with an independent admin: that admin decides, the recorder is told why they cannot', () => {
+    const det = d([mk('a', 'ua', 'admin', 'Asha'), mk('c', 'uc', 'admin', 'Chen'), mk('g', null, 'member', 'Gita')]);
+    const r = rep({ fromMemberId: 'a', toMemberId: 'g', createdBy: 'a' });
+    expect(pendingNextStep(det, 'uc', r)?.kind).toBe('you_decide');
+    const p = pendingNextStep(det, 'ua', r)!;
+    expect(p.kind).toBe('waiting_admin');
+    expect(p.detail).toContain('Chen');
+    expect(p.detail).toContain("can't confirm it");
+  });
+  it('guest receiver and no independent admin: blocked, steps only for an admin, never pretends it is confirmed', () => {
+    const det = d([mk('a', 'ua', 'admin', 'Asha'), mk('b', 'ub', 'member', 'Ravi'), mk('g', null, 'member', 'Gita')]);
+    const r = rep({ fromMemberId: 'a', toMemberId: 'g', createdBy: 'a' });
+    const admin = pendingNextStep(det, 'ua', r)!;
+    expect(admin.kind).toBe('blocked');
+    expect(admin.steps.some((s) => s.includes('admin'))).toBe(true);
+    expect(admin.steps.some((s) => s.includes('Invite Gita'))).toBe(true);
+    expect(admin.showMembersLink).toBe(true);
+    expect(admin.detail).toContain('does not change any balance');
+    const member = pendingNextStep(det, 'ub', r)!;
+    expect(member.kind).toBe('blocked');
+    expect(member.steps).toEqual([]);
+    expect(member.showMembersLink).toBe(false);
+  });
+  it('blocked with only the owner and guests: no admin promotion is offered (nobody to promote)', () => {
+    const det = d([mk('a', 'ua', 'admin', 'Asha'), mk('g', null, 'member', 'Gita'), mk('h', null, 'member', 'Hari')]);
+    const p = pendingNextStep(det, 'ua', rep({ fromMemberId: 'h', toMemberId: 'g', createdBy: 'a' }))!;
+    expect(p.kind).toBe('blocked');
+    expect(p.steps.some((s) => s.includes('Make another member'))).toBe(false);
+  });
+  it('someone involved has left: blocked with no steps', () => {
+    const det = d([mk('a', 'ua', 'admin', 'Asha')]);
+    expect(pendingNextStep(det, 'ua', rep({ toMemberId: 'gone' }))?.kind).toBe('blocked');
   });
 });

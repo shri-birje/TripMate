@@ -91,3 +91,79 @@ export function confirmationRoute(details: TripDetails, p: { from: string; to: s
 /** Why an admin cannot record a payment that comes from a guest TO themselves (R1), so the form can say so instead of just hiding them. */
 export const ADMIN_CANNOT_RECEIVE_FOR_GUEST =
   "You can't record a payment from a guest to yourself, because one admin can't act on both sides. Ask another admin to record it, or invite the guest to claim their spot so they can record it themselves.";
+
+// ---------------------------------------------------------------------------------------------------------------------
+// "What happens next" for a pending repayment, in plain words (UX only; every rule above is unchanged)
+// ---------------------------------------------------------------------------------------------------------------------
+export interface PendingNextStep {
+  /** you_decide = the viewer can confirm or reject (the buttons show); waiting_receiver / waiting_admin = someone else must act; blocked = nobody can yet. */
+  kind: 'you_decide' | 'waiting_receiver' | 'waiting_admin' | 'blocked';
+  headline: string;
+  detail: string;
+  /** Valid ways forward, only for an admin viewer on a blocked repayment (the screen sends them to the Members tab). */
+  steps: string[];
+  showMembersLink: boolean;
+}
+
+const joinNames = (names: string[]): string => (names.length <= 2 ? names.join(' or ') : `${names.slice(0, 2).join(', ')} or another admin`);
+
+/**
+ * Who has to act next on a PENDING repayment, and why the viewer cannot, using the existing rules (repaymentActions + confirmationRoute). It never
+ * grants anything: it explains. A repayment that is not pending returns null. Nothing here suggests that a blocked repayment is confirmed.
+ */
+export function pendingNextStep(details: TripDetails, userId: string | null, r: Repayment): PendingNextStep | null {
+  if (r.status !== 'pending') return null;
+  const byId = new Map(details.members.map((m) => [m.id, m]));
+  const me = userId === null ? undefined : details.members.find((m) => m.userId !== null && m.userId === userId);
+  const receiver = byId.get(r.toMemberId);
+  const payer = byId.get(r.fromMemberId);
+  if (!receiver || !payer) {
+    return { kind: 'blocked', headline: "This payment can't be confirmed in the app", detail: 'One of the people involved has left the trip, so nobody can confirm it. It does not change any balance.', steps: [], showMembersLink: false };
+  }
+  const actions = repaymentActions({ details, userId }, r);
+  if (actions.canDecide) {
+    const forGuest = actions.decideForMemberId !== null;
+    return {
+      kind: 'you_decide',
+      headline: forGuest ? `Your confirmation is needed for ${receiver.displayName}` : 'Please confirm that you received this payment',
+      detail: forGuest
+        ? `${receiver.displayName} has no account, so an admin who is not part of this payment answers for them. Confirm only if you know they received it.`
+        : 'It only counts in the balances once you confirm. Reject it if it is wrong.',
+      steps: [],
+      showMembersLink: false,
+    };
+  }
+  const route = confirmationRoute(details, { from: r.fromMemberId, to: r.toMemberId, createdBy: r.createdBy });
+  const involved = me !== undefined && (me.id === r.fromMemberId || me.id === r.createdBy);
+  const mistake = involved ? ' If it was recorded by mistake, you can cancel it.' : '';
+  if (route.kind === 'receiver') {
+    return {
+      kind: 'waiting_receiver',
+      headline: `Waiting for ${receiver.displayName} to confirm`,
+      detail: `${receiver.displayName} needs to confirm that they received the payment. Until then it does not change any balance.${mistake}`,
+      steps: [],
+      showMembersLink: false,
+    };
+  }
+  if (route.kind === 'independent_admin') {
+    const names = route.eligibleAdminIds.map((id) => byId.get(id)?.displayName ?? 'an admin');
+    return {
+      kind: 'waiting_admin',
+      headline: `Waiting for an admin to confirm for ${receiver.displayName}`,
+      detail: `${receiver.displayName} has no account, so an admin who is not part of this payment confirms for them (${joinNames(names)}). The person who paid or recorded it can't confirm it, because one person can't act on both sides.${mistake}`,
+      steps: [],
+      showMembersLink: false,
+    };
+  }
+  const iAmAdmin = me !== undefined && me.role === 'admin';
+  const steps: string[] = [];
+  if (route.options.includes('promote_admin')) steps.push('Make another member, who is not part of this payment, an admin.');
+  steps.push(`Invite ${receiver.displayName} to claim their place with an account, so they can confirm it themselves.`);
+  return {
+    kind: 'blocked',
+    headline: "This payment can't be confirmed yet",
+    detail: `${receiver.displayName} has no account, and nobody who is not part of this payment can confirm for them. It stays pending and does not change any balance.${mistake}`,
+    steps: iAmAdmin ? steps : [],
+    showMembersLink: iAmAdmin,
+  };
+}

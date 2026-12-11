@@ -11,6 +11,14 @@ import { COVER_KEYS } from './tripCovers';
 export const TRIP_NAME_MAX = 100;
 export const TRIP_DESTINATION_MAX = 100;
 export const TRIP_DESCRIPTION_MAX = 500;
+export const TRIP_ADDRESS_MAX = 300;
+
+/** A destination chosen from the place suggestions: a readable address and coordinates (all optional, coordinates come as a pair). */
+export interface DestinationPlace {
+  address: string | null;
+  lat: number | null;
+  lng: number | null;
+}
 
 // ---------------------------------------------------------------------------
 // Dates. A trip date is a plain calendar day ("2026-12-27"), with no time zone.
@@ -140,6 +148,21 @@ export const TripCreateSchema = z
     currency: z.enum(SUPPORTED_CURRENCIES, { error: 'Choose a currency from the list' }),
     /** Chosen cover key; null = automatic. Omitted = on create automatic, on edit unchanged. */
     coverKey: z.enum(COVER_KEYS, { error: 'Choose a cover from the list' }).nullable().optional(),
+    /** Optional place data from the destination suggestions. Omitted = none on create, unchanged on edit; null = none / clear. */
+    destinationAddress: z
+      .string()
+      .trim()
+      .min(1)
+      .max(TRIP_ADDRESS_MAX, { error: `Address can be at most ${TRIP_ADDRESS_MAX} characters` })
+      .nullable()
+      .optional(),
+    destinationLat: z.number({ error: 'Latitude must be a number' }).min(-90, { error: 'Latitude must be between -90 and 90' }).max(90, { error: 'Latitude must be between -90 and 90' }).nullable().optional(),
+    destinationLng: z.number({ error: 'Longitude must be a number' }).min(-180, { error: 'Longitude must be between -180 and 180' }).max(180, { error: 'Longitude must be between -180 and 180' }).nullable().optional(),
+  })
+  .refine((t) => (t?.destinationLat == null) === (t?.destinationLng == null), {
+    path: ['destination'],
+    error: 'The place coordinates must have both latitude and longitude',
+    when: () => true,
   })
   .refine((t) => datesInOrder(t), {
     path: ['endDate'],
@@ -164,6 +187,10 @@ export function createTripRpcArgs(t: TripCreateInput) {
     p_currency: t.currency,
     // Only sent when a cover was chosen (or explicitly set to automatic); otherwise the database default (automatic) applies.
     ...(t.coverKey !== undefined ? { p_cover_key: t.coverKey } : {}),
+    // Only sent when place data was supplied; otherwise the database default (none) applies.
+    ...(t.destinationAddress !== undefined || t.destinationLat !== undefined || t.destinationLng !== undefined
+      ? { p_destination_address: t.destinationAddress ?? null, p_destination_lat: t.destinationLat ?? null, p_destination_lng: t.destinationLng ?? null }
+      : {}),
   };
 }
 
@@ -182,6 +209,10 @@ export interface TripRow {
   cover_image_path: string | null;
   /** Chosen cover key; null/absent = automatic. */
   cover_key?: string | null;
+  /** Chosen destination place (all null/absent = a free-typed destination). */
+  destination_address?: string | null;
+  destination_lat?: number | string | null;
+  destination_lng?: number | string | null;
   status: string;
   created_by: string;
   created_at: string;
@@ -206,6 +237,11 @@ export interface Trip {
   coverImagePath: string | null;
   /** Chosen cover key, or null = automatic. */
   coverKey: string | null;
+  /** Readable address of the chosen destination place, or null (free-typed destination). */
+  destinationAddress: string | null;
+  /** Coordinates of the chosen place; both numbers or both null. Stored for a future map / weather feature. */
+  destinationLat: number | null;
+  destinationLng: number | null;
   status: 'active' | 'archived';
   createdBy: string;
   createdAt: string;
@@ -215,7 +251,17 @@ export interface Trip {
   memberCount: number | null;
 }
 
+/** A coordinate from the database (double precision, sometimes text) as a finite number in range, else null. */
+function coordinate(v: number | string | null | undefined, limit: number): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && Math.abs(n) <= limit ? n : null;
+}
+
 export function tripFromRow(row: TripListRow): Trip {
+  const lat = coordinate(row.destination_lat, 90);
+  const lng = coordinate(row.destination_lng, 180);
+  const hasCoords = lat !== null && lng !== null;
   const budget = row.budget_minor === null || row.budget_minor === undefined ? null : Number(row.budget_minor);
   return {
     id: row.id,
@@ -228,6 +274,9 @@ export function tripFromRow(row: TripListRow): Trip {
     currency: row.currency.trim(),
     coverImagePath: row.cover_image_path,
     coverKey: row.cover_key ?? null,
+    destinationAddress: row.destination_address ?? null,
+    destinationLat: hasCoords ? lat : null,
+    destinationLng: hasCoords ? lng : null,
     status: row.status === 'archived' ? 'archived' : 'active',
     createdBy: row.created_by,
     createdAt: row.created_at,

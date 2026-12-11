@@ -6,9 +6,12 @@ import { SUPPORTED_CURRENCIES } from './currency';
  * later, so both sides always agree. The database enforces the same limits
  * independently (see supabase/migrations) as a second line of defence.
  */
-export const THEME_PREFERENCES = ['light', 'dark', 'system'] as const;
+/** What a person can choose: Light or Dark. (A retired "system" value may still sit in an older database row or on a device; it is read, never written.) */
+export const THEME_PREFERENCES = ['light', 'dark'] as const;
 export type ThemePreference = (typeof THEME_PREFERENCES)[number];
 export const DEFAULT_THEME_PREFERENCE: ThemePreference = 'light'; // product rule: Light is the default
+/** The retired third option. Older saved data may still hold it: readers turn it into Light or Dark, and nothing ever stores it again. */
+export const LEGACY_THEME_PREFERENCE = 'system';
 
 
 export const DISPLAY_NAME_MAX = 60;
@@ -100,6 +103,13 @@ export interface Profile {
   avatarPath: string | null;
   preferredCurrency: string;
   themePreference: ThemePreference;
+  /** When the person finished or skipped the introduction (set on the account, so it holds on every device), or null. */
+  onboardingCompletedAt: string | null;
+  /**
+   * True ONLY when the database says the introduction has not been shown yet (the column exists and is NULL). A server that has not had the
+   * onboarding migration yet sends no such column: that is NOT pending, so an older database never makes the app show it (or break).
+   */
+  onboardingPending: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -112,6 +122,8 @@ export interface ProfileRow {
   avatar_path: string | null;
   preferred_currency: string;
   theme_preference: string;
+  /** Absent on a database that has not had the onboarding migration yet. */
+  onboarding_completed_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -120,7 +132,7 @@ export function isThemePreference(value: unknown): value is ThemePreference {
   return typeof value === 'string' && (THEME_PREFERENCES as readonly string[]).includes(value);
 }
 
-/** Database row -> app object. An unknown theme value falls back to the default instead of breaking the app. */
+/** Database row -> app object. An unknown or retired ("system") theme value falls back to the default (Light) instead of breaking the app. */
 export function profileFromRow(row: ProfileRow): Profile {
   return {
     id: row.id,
@@ -129,6 +141,8 @@ export function profileFromRow(row: ProfileRow): Profile {
     avatarPath: row.avatar_path,
     preferredCurrency: row.preferred_currency.trim(),
     themePreference: isThemePreference(row.theme_preference) ? row.theme_preference : DEFAULT_THEME_PREFERENCE,
+    onboardingCompletedAt: typeof row.onboarding_completed_at === 'string' ? row.onboarding_completed_at : null,
+    onboardingPending: row.onboarding_completed_at === null, // undefined (column missing) is deliberately NOT pending
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

@@ -134,7 +134,7 @@ describe('profile mapping', () => {
     upi_id: null,
     avatar_path: null,
     preferred_currency: 'INR',
-    theme_preference: 'system',
+    theme_preference: 'dark',
     created_at: '2026-11-18T00:00:00Z',
     updated_at: '2026-11-18T00:00:00Z',
   };
@@ -146,10 +146,22 @@ describe('profile mapping', () => {
       upiId: null,
       avatarPath: null,
       preferredCurrency: 'INR',
-      themePreference: 'system',
+      themePreference: 'dark',
+      onboardingCompletedAt: null,
+      onboardingPending: false, // the row has no onboarding column (a database without the migration): never pending
       createdAt: '2026-11-18T00:00:00Z',
       updatedAt: '2026-11-18T00:00:00Z',
     });
+  });
+
+  it('onboarding: pending only when the column exists and is NULL; done when stamped; unknown column is not pending', () => {
+    expect(profileFromRow({ ...row, onboarding_completed_at: null })).toMatchObject({ onboardingPending: true, onboardingCompletedAt: null });
+    expect(profileFromRow({ ...row, onboarding_completed_at: '2026-12-10T10:00:00Z' })).toMatchObject({ onboardingPending: false, onboardingCompletedAt: '2026-12-10T10:00:00Z' });
+    expect(profileFromRow(row).onboardingPending).toBe(false);
+  });
+
+  it('reads the retired "system" value from an older row as Light', () => {
+    expect(profileFromRow({ ...row, theme_preference: 'system' }).themePreference).toBe('light');
   });
 
   it('falls back to Light if the database holds an unknown theme', () => {

@@ -4,7 +4,7 @@ import { addMinor, assertSafeMinor, type Minor } from './money';
 
 /**
  * The M7 ledger: the expense-derived balance (M5, with M1 as its reference) plus CONFIRMED repayments, minus any that have an
- * APPLIED reversal (ADR-066, `docs/M7_REPAYMENTS_DESIGN.md` section 6).
+ * APPLIED reversal (ADR-066, `docs/BUSINESS_LOGIC.md` section 6).
  *
  *   expense_net(m) = paid - share                        (from the non-deleted shared expenses; M1 `computeBalances`, called with NO repayments)
  *   net(m)         = expense_net(m) + sent(m) - received(m)

@@ -1,6 +1,6 @@
 /**
  * Removes the stored cover photographs of trips that have been deleted. The database deletion has ALREADY committed when this runs; this is a separate
- * step with its own failure handling (docs/TRIP_DELETION_DESIGN.md section 12):
+ * step with its own failure handling (docs/TRIP_DELETION.md):
  *
  *   * The database keeps a private list of exactly which files belong to the deleted trip (migration #30, trip_cover_cleanups); only those exact paths
  *     may be removed, only by the person who deleted the trip, only in the trip-covers bucket.

@@ -1,7 +1,7 @@
 import { isRateLimited, RATE_LIMITED_MESSAGE } from '../../lib/rateLimit';
 
 /**
- * Permanent trip deletion (migration #30, docs/TRIP_DELETION_DESIGN.md). The DATABASE decides who may delete and when; this module only asks, explains
+ * Permanent trip deletion (migration #30, docs/TRIP_DELETION.md). The DATABASE decides who may delete and when; this module only asks, explains
  * the refusal in plain words, and sends the confirmation. Nothing here is trusted by the server.
  */
 export type DeletionBlocker =

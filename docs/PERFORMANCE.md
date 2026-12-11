@@ -31,4 +31,4 @@ Page cost during the idle window (browser): script time about +0.05 to +0.16 s o
 ## Not changed, and why
 
 * The load-time fan-out on Home (56) and Insights (65). Reducing it needs an aggregate database function for balances or action counts; that touches financial arithmetic and the "never show an incomplete total" rule, so it is a separate, reviewed change.
-* Database indexes: the per-trip reads use the existing indexes (`expenses_trip_date_idx`, `repayments_trip_status_idx`, `trip_members_trip_status_idx`, ...); the audit found no missing index for the queries the app makes (see `PRODUCTION_AUDIT.md`).
+* Database indexes: the per-trip reads use the existing indexes (`expenses_trip_date_idx`, `repayments_trip_status_idx`, `trip_members_trip_status_idx`, ...); the audit found no missing index for the queries the app makes (see `PRODUCTION_READINESS.md`).

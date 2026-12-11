@@ -10,7 +10,7 @@ Scope: the repository and the local database tests. **I did not and cannot inspe
 | Tenant isolation | Tested per feature: strangers, former and removed members get the same "not found" as a missing trip; covers and avatars are private with member-scoped read policies. |
 | Auth / session | Publishable key only (a secret/service-role key in the app's environment is refused at start-up); PKCE sign-in; session in secure storage; sign-out clears every cache (query cache and signed-link cache); enumeration-safe sign-up and recovery messages. |
 | Financial validation | Amounts are integers in minor units, sums verified by deferred triggers, expenses/repayments idempotent by id, append-only history; unchanged this release. |
-| Indexes / N+1 | Per-trip foreign keys and the common filters are indexed (expenses by trip/date/category/creator, repayments by trip/status/party, members by trip/status/user, invites, join requests, plan tables). The remaining N+1 pattern is Home/Insights reading per trip on load (see `PERFORMANCE_REPORT.md`). |
+| Indexes / N+1 | Per-trip foreign keys and the common filters are indexed (expenses by trip/date/category/creator, repayments by trip/status/party, members by trip/status/user, invites, join requests, plan tables). The remaining N+1 pattern is Home/Insights reading per trip on load (see `PERFORMANCE.md`). |
 | Pagination | Ledgers are read in pages (Supabase's 1 000-row cap); lists are bounded by per-trip limits (2 000 expenses, 50 members, plan list limits). |
 | Images | Photos are re-encoded to 256 px / 1280x720 JPEGs, private, shown through 15-minute links cached in memory; no thumbnails service (free tier): the avatar is already a small file. |
 | Timeouts / retry | New: every Supabase request ends in 30 s (120 s for Storage); destination search 8 s; photo steps 30-60 s; react-query retries are limited and failure back-off exists for live reads. |
@@ -36,7 +36,7 @@ Scope: the repository and the local database tests. **I did not and cannot inspe
 **Performance Advisor** (Database > Advisors > Performance): expect no *unindexed foreign keys* on tables the app reads; *Auth RLS initialization plan* warnings should be absent because policies use `(select auth.uid())`; *Unused index* notices on a fresh project are normal.
 
 **Dashboard settings**
-- [ ] Authentication > URL Configuration: only the exact redirect URLs in `docs/GOOGLE_AUTH_SETUP.md` / `SUPABASE_SETUP.md` (no wildcards); Site URL is the real site.
+- [ ] Authentication > URL Configuration: only the exact redirect URLs in `docs/GOOGLE_AUTH_SETUP.md` / `SETUP.md` (no wildcards); Site URL is the real site.
 - [ ] Authentication > Sign In / Providers: "Confirm email" ON; Google configured; sign-ups open or restricted as you intend.
 - [ ] Authentication > Rate Limits: review email, sign-in, sign-up and token refresh limits; configure **custom SMTP** (built-in email is about 2 per hour).
 - [ ] Authentication > Attack Protection: enable CAPTCHA (Turnstile/hCaptcha) if you see automated sign-ups.

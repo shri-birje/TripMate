@@ -1,6 +1,6 @@
 # Google sign-in: setup and test guide
 
-Companion to the private development notes. No secrets belong in this file or in the repo. Nothing below has been run or passed yet.
+No secrets belong in this file or in the repository.
 
 ## How the app does it (read from code)
 - Browser-based OAuth through Supabase (`apps/app/src/features/auth/googleAuth.ts`). No native Google SDK, so **no Android client, no SHA-1, no `google-services.json` is needed**. One Google **Web application** client is enough.

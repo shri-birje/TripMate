@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { TestUsers, newDatabase } from './harness';
 
 /**
- * Migration #30: permanent trip deletion (docs/TRIP_DELETION_DESIGN.md). Real migrations, real engine (PGlite, one connection: see the
+ * Migration #30: permanent trip deletion (docs/TRIP_DELETION.md). Real migrations, real engine (PGlite, one connection: see the
  * concurrency notes at the end of this file for what can and cannot be proved here).
  */
 const NAMED = [
@@ -482,7 +482,7 @@ describe('migration #30: concurrency (what one connection can prove)', () => {
     expect(await w.err(w.as(w.sam, 'select * from public.request_to_join($1)', [inv3.token]))).toMatch(/invite_invalid|trip_not_found|not_found/);
     expect(await w.err(w.as(w.asha, `select public.add_task($1, 'x', null, null, null)`, [t3]))).toMatch(/trip_not_found|not_found/);
     // PENDING LIVE VERIFICATION: truly simultaneous sessions (a writer blocked on the row lock while delete_trip holds it) need a real PostgreSQL
-    // server with two connections; PGlite has one. See docs/TRIP_DELETION_DESIGN.md and the manual checklist.
+    // server with two connections; PGlite has one. See docs/TRIP_DELETION.md and the manual checklist.
   });
 });
 

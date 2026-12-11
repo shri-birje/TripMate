@@ -1,58 +1,46 @@
 # TripMate
 
-TripMate is a travel planning and expense management app for Indian travellers. A trip gets a daily itinerary, packing lists, travel tasks and group polls, and the group records who paid for what, how each expense is split, and who still owes whom, then settles up outside the app (UPI or cash) and records the repayment so the balances stay honest. **TripMate never holds, moves or processes money.**
+TripMate is an app for planning group trips and keeping shared expenses honest. A group plans a trip together (itinerary, packing, tasks, polls), records who paid for what and how each cost is split, sees exactly who owes whom, and records repayments once people have settled up outside the app. **TripMate never holds, moves or processes money.**
 
-One TypeScript codebase serves the website, Android and iOS (Expo / React Native Web), backed by Supabase (Postgres, Auth, Storage) with the business rules enforced in the database.
-
-<p>
-  <img src="docs/screenshots/home-search-light-390.png" width="19%" alt="Home with the search expanded">
-  <img src="docs/screenshots/trip-cover-light-390.png" width="19%" alt="Trip Details with a custom cover photo">
-  <img src="docs/screenshots/trip-members-light-390.png" width="19%" alt="Trip Details: Members tab">
-  <img src="docs/screenshots/trip-about-light-390.png" width="19%" alt="Trip Details: About tab with cover photo controls">
-  <img src="docs/screenshots/plan-hub-light-390.png" width="19%" alt="Trip Details: Plan tab">
-</p>
+One TypeScript codebase serves the website, Android and iOS (Expo / React Native Web). Data lives in Supabase (PostgreSQL, Auth, Storage), and the rules that protect money and membership are enforced in the database rather than trusted to the client.
 
 <p>
-  <img src="docs/screenshots/home-light-390.png" width="19%" alt="Trips home screen">
-  <img src="docs/screenshots/expenses-light-390.png" width="19%" alt="Expenses grouped by day">
-  <img src="docs/screenshots/balances-light-390.png" width="19%" alt="Who owes whom">
-  <img src="docs/screenshots/repayments-light-390.png" width="19%" alt="Repayments">
-  <img src="docs/screenshots/trip-insights-light-390.png" width="19%" alt="Trip insights">
+  <img src="apps/app/assets/landing/trips-light.jpg" width="24%" alt="Trips home screen">
+  <img src="apps/app/assets/landing/trip-light.jpg" width="24%" alt="A trip with its cover photo and tabs">
+  <img src="apps/app/assets/landing/plan-light.jpg" width="24%" alt="Trip planning: itinerary, packing, tasks, polls">
+  <img src="apps/app/assets/landing/expenses-light.jpg" width="24%" alt="Expenses grouped by day">
 </p>
-
 <p>
-  <img src="docs/screenshots/itinerary-light-390.png" width="19%" alt="Daily itinerary">
-  <img src="docs/screenshots/packing-light-390.png" width="19%" alt="Personal packing list">
-  <img src="docs/screenshots/tasks-light-390.png" width="19%" alt="Travel tasks">
-  <img src="docs/screenshots/polls-light-390.png" width="19%" alt="Group polls">
-  <img src="docs/screenshots/trip-overview-light-390.png" width="19%" alt="Trip Details: Overview tab">
+  <img src="apps/app/assets/landing/balances-light.jpg" width="24%" alt="Who owes whom">
+  <img src="apps/app/assets/landing/repayments-light.jpg" width="24%" alt="Repayments awaiting confirmation">
+  <img src="apps/app/assets/landing/insights-light.jpg" width="24%" alt="Spending insights">
+  <img src="apps/app/assets/landing/trips-dark.jpg" width="24%" alt="Home in the dark appearance">
 </p>
 
-<p>
-  <img src="docs/screenshots/home-dark-390.png" width="19%" alt="Home, dark appearance">
-  <img src="docs/screenshots/trip-overview-dark-390.png" width="19%" alt="Trip Details, dark appearance">
-  <img src="docs/screenshots/balances-dark-390.png" width="19%" alt="Balances, dark appearance">
-  <img src="docs/screenshots/itinerary-dark-390.png" width="19%" alt="Itinerary, dark appearance">
-  <img src="docs/screenshots/plan-hub-dark-390.png" width="19%" alt="Plan tab, dark appearance">
-</p>
+All screenshots show the running app with synthetic data. Cover photographs are credited in [docs/PHOTO_CREDITS.md](docs/PHOTO_CREDITS.md).
 
-All screenshots are taken from the running app with synthetic data (the sample cover photo is one of the credited scenery photographs). Scenery photographs are from Wikimedia Commons ([credits](docs/PHOTO_CREDITS.md)). Destination suggestions use the Open-Meteo geocoding API (GeoNames data; cities, towns and regions).
+## What it does
 
-## Status
-
-Local development is complete through milestone 8 and the database migrations #1 to #26 are applied to the author's Supabase project; #27 (trip cover photos), #28 (fixed seven-day invitation links) and #29 (per-account rate limits and photo-upload quotas) are prepared and not yet applied (see docs/M27_M30_MIGRATION_RUNBOOK.md). **Not yet done:** public deployment, app-store release, verified Google sign-in on a real device, and a fully verified restore from backup (a restore test of the production database ran, but its final verification step is unresolved). See [Known limitations](#known-limitations).
-
-## Features
-
-- **Trips and members:** create trips with dates, place and currency; every trip has Overview, Members, Plan and About tabs. Administrators can add their own cover photo (move, zoom and crop it before saving; stored privately, visible only to trip members); otherwise TripMate shows a stable scenic cover. Invite by a link that is valid for 7 days, or by claiming a named placeholder participant; join requests are approved by an administrator.
-- **Planning:** a daily itinerary, personal and shared packing lists, travel tasks and group polls for each trip, plus optional destination search-as-you-type (the typed text is sent to the [Open-Meteo geocoding API](https://open-meteo.com/en/docs/geocoding-api), which uses GeoNames data; manual entry always works).
+- **Trips and people:** trips with dates, destination and currency; administrators and members; named guests that a real person can later claim; invitation links that are valid for 7 days and **never add anyone by themselves** (an administrator approves each request); optional cover photo (private, cropped on the device).
 - **Expenses:** shared or private expenses with one or several payers; equal, exact, percentage or share-based splits; categories; edit history; delete and restore.
-- **Balances and repayments:** who owes whom, suggested payments, and a repayment flow (record, confirm or reject by the receiver, cancel while pending).
-- **Budgets and insights:** trip, category and personal budgets; trip and account-wide spending insights.
-- **Accounts:** email sign-up and sign-in, Continue with Google, password recovery by email, light/dark appearance, profile photo (adjusted in a round frame before saving), default currency, privacy and data pages. On the phone, Settings is in the Home three-dot menu; on the website it is on the Profile page.
-- **Staying current:** open screens re-read their data from the server about every 30 seconds and when the app returns to the foreground, so another member's repayment or expense appears without reopening the screen; on the phone, pull down to refresh. Supabase Realtime was evaluated and deliberately not used (see ADR-088); changes can take up to about 30 seconds to show.
-- **Repayments:** a pending repayment always says who has to act next, why you cannot, and (for administrators) the valid ways forward; on a trip you alone manage you can record repayments on behalf of your guests, clearly labelled as organizer-recorded.
+- **Balances and repayments:** who owes whom with suggested payments; repayments are recorded, then confirmed or rejected by the receiver, with reversal requests and a two-administrator override for corrections; organisers of a solo-managed trip can record repayments on behalf of their guests.
+- **Planning:** daily itinerary, personal and shared packing lists, travel tasks and group polls; destination search that works offline for states, countries and major cities.
+- **Budgets and insights:** trip, category and personal budgets; trip and account-wide spending insights (your own spending, or whole trips).
+- **Accounts:** email sign-up, Google sign-in, password recovery, light and dark appearance, profile photo, privacy and data pages.
+- **Trip lifecycle:** archive and restore, leave a trip (refused while money is owed), and permanent deletion for trips that were never shared ([docs/TRIP_DELETION.md](docs/TRIP_DELETION.md)).
 - **Responsive:** phone and desktop layouts from the same screens.
+
+## Engineering highlights
+
+- **Integer money.** Amounts are integer minor units (paise) in TypeScript and SQL, never floating point. Equal splits give the remainder deterministically, and a deferred database trigger verifies that shares add up exactly to each expense.
+- **Rules in the database.** Signed-in users cannot write tables. Every change is a `SECURITY DEFINER` function with a pinned `search_path` that authenticates with `auth.uid()`, locks the trip row first, validates, writes history and commits in one transaction. Row-level security covers every read; an audit test holds the set of callable functions to an explicit allow-list.
+- **Concurrency.** Every writer takes the same per-trip lock, so joins, invitations, expenses, repayments, plan edits and deletion serialise; edits carry the version the user saw; expenses and repayments are idempotent by client-generated id.
+- **Append-only history.** Expense revisions, repayment events and membership events cannot be changed or deleted, even by the table owner.
+- **Abuse limits.** Per-account rate limits (HTTP 429) and upload quotas implemented as database triggers and a restrictive Storage policy, because the app talks to Supabase directly.
+- **Private media.** Photos live in private buckets and are shown through 15-minute signed links.
+- **Tested on real PostgreSQL semantics.** The database suite runs the actual migrations on PGlite; a Playwright suite drives the real app against a simulated backend.
+
+More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DECISIONS.md](docs/DECISIONS.md), [docs/BUSINESS_LOGIC.md](docs/BUSINESS_LOGIC.md), [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Technology
 
@@ -60,77 +48,49 @@ Local development is complete through milestone 8 and the database migrations #1
 |---|---|
 | App | Expo SDK 58, React Native 0.88, React 19, Expo Router, React Native Web |
 | Language | TypeScript across app, shared package, API and tests |
-| Backend | Supabase: Postgres with row-level security, Auth, Storage |
-| Business logic | `packages/core` (pure TypeScript, shared by app and tests) and SQL functions in `supabase/migrations` |
-| API | Hono (`apps/api`), currently a health endpoint only |
-| Tests | Vitest, PGlite (real Postgres engine in-process), Playwright (Edge) |
+| Backend | Supabase: PostgreSQL with row-level security, Auth, Storage, Vault |
+| Shared logic | `packages/core` (pure TypeScript) and SQL functions in `supabase/migrations` |
+| API | Hono (`apps/api`), a health endpoint only; the product does not depend on it |
+| Tests | Vitest, PGlite, Playwright |
 
-Design rationale: [docs/TECH_STACK_DECISIONS.md](docs/TECH_STACK_DECISIONS.md) and [docs/ARCHITECTURE_DECISIONS_LOG.md](docs/ARCHITECTURE_DECISIONS_LOG.md).
-
-## Architecture in brief
+## Repository layout
 
 ```
-apps/app        Expo app (iOS, Android, web)
-apps/api        Hono API (health only for now)
-packages/core   Shared rules: money, splits, balances, insights, currency
-supabase/       SQL migrations (numbered, applied in order) and database tests
-scripts/        Browser check, live verification scripts
-docs/           Architecture, database, security, business rules
+apps/app        Expo Router app (Android, iOS, web)
+apps/api        Hono service (health endpoint)
+packages/core   Money, splits, balances, repayments, budgets, insights, planning rules
+supabase/       Migrations, generated apply packages, database tests
+scripts/        Browser regression suite, data builders, Supabase reachability check
+docs/           Architecture, security, migrations, setup and deployment
 ```
 
-The app talks to Supabase directly. Tables are not writable by signed-in users; every change goes through `SECURITY DEFINER` SQL functions that check the caller, lock the trip, validate the data and write the history. See [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md), [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md) and [docs/ARCHITECTURE_DIAGRAMS.md](docs/ARCHITECTURE_DIAGRAMS.md).
+## Getting started
 
-## Financial calculation approach
+Requirements: Node.js 20+, npm, a free Supabase project.
 
-- Money is stored as **integer minor units** (paise) and never as floating point.
-- Equal splits distribute the remainder deterministically (the leftover paise go to the lowest member ids), so shares always add up exactly to the expense amount.
-- A member's balance is paid minus share, adjusted by **confirmed** repayments that have not been reversed. Pending, rejected and cancelled repayments never count. Private expenses are excluded from shared balances.
-- A database invariant keeps every trip's balances summing to zero, and former members must hold a zero balance when an expense changes.
-- The same arithmetic exists in `packages/core` and in SQL, and both are tested against shared vectors. Details: [docs/BUSINESS_LOGIC.md](docs/BUSINESS_LOGIC.md), [docs/M7_REPAYMENTS_DESIGN.md](docs/M7_REPAYMENTS_DESIGN.md).
+```bash
+npm install
+cp apps/app/.env.example apps/app/.env     # add your Supabase URL and publishable key
+npm run app:web                            # http://localhost:8081
+```
 
-## Security and privacy
-
-- Row-level security on every application table; the anonymous role can read legal documents and preview an invite, nothing else.
-- Only the Supabase **publishable** key is used in the app; it refuses to start if it finds a secret key. Real `.env` files are git-ignored.
-- Invitation tokens are stored hashed; function search paths are pinned; privilege sets are asserted by tests.
-- Profile photos live in a private bucket with size and type limits.
-- Destination search sends only the text typed in the search box to the Open-Meteo geocoding API (geocoding-api.open-meteo.com); nothing else and nothing is stored from it.
-- Privacy and compliance notes (India's DPDP Act, children, store requirements): [docs/SECURITY_ARCHITECTURE.md](docs/SECURITY_ARCHITECTURE.md), [docs/DPDP_AND_STORE_REQUIREMENTS.md](docs/DPDP_AND_STORE_REQUIREMENTS.md), [docs/CHILDREN_AND_FAMILY_PRIVACY.md](docs/CHILDREN_AND_FAMILY_PRIVACY.md). Account deletion is designed ([docs/ACCOUNT_DELETION_ARCHITECTURE.md](docs/ACCOUNT_DELETION_ARCHITECTURE.md)) but not implemented.
+Full instructions (keys, dashboard settings, Google sign-in, Android): [docs/SETUP.md](docs/SETUP.md). Database migrations: [docs/MIGRATIONS.md](docs/MIGRATIONS.md). Deployment: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Testing
 
-| Command | Covers |
-|---|---|
-| `npm test` | Unit and database tests across all workspaces |
-| `npm run typecheck` | Type-check every package |
-| `npm run ui:check` | Real-browser flows against a simulated Supabase (no real accounts or email) |
-| `npm run verify:supabase` | Checks a configured Supabase project is reachable and locked down (never prints keys) |
-
-The database tests run the actual migrations on PGlite, including concurrency, permission and financial-invariant cases. Live scripts in `scripts/live-*.ts` exercise a real project with disposable accounts.
-
-## Local setup
-
-Requirements: Node.js 20 or newer, npm, and a free Supabase project for accounts.
-
-```powershell
-npm install
-npm run app:web        # website at http://localhost:8081
-npm run api:dev        # optional: API at http://localhost:8787/v1/health
+```bash
+npm test               # core, app, api and the database suite
+npm run typecheck
+npm run ui:check       # Playwright against a simulated Supabase (needs Chromium or Edge)
 ```
 
-Create `apps/app/.env` from `apps/app/.env.example` and follow [docs/SUPABASE_SETUP.md](docs/SUPABASE_SETUP.md) (migrations, dashboard settings). Without a key the app shows a clear "Setup needed" screen. Variables starting with `EXPO_PUBLIC_` are visible to anyone, so they may hold public values only.
+## Limitations
 
-Optional: [Google sign-in](docs/GOOGLE_AUTH_SETUP.md), [password recovery](docs/SUPABASE_SETUP.md#password-recovery-forgot-password) and the [Android development build](docs/ANDROID_DEV_BUILD.md). Deployment plan: [docs/DEPLOYMENT_ARCHITECTURE.md](docs/DEPLOYMENT_ARCHITECTURE.md).
-
-## Known limitations
-
-- Not deployed; no store listing. Google sign-in and the Android build are prepared but not yet verified on a physical device.
-- Disaster recovery is not fully verified: the restore completed, but its final verification run is unresolved.
-- Trip currency is chosen at creation and cannot be changed; the database accepts any three-letter code, so the list of supported currencies is enforced in the app only.
-- Maps, bookings, notifications, offline mode, settlement via payment gateways and account deletion are not implemented.
-- Repayment corrections exist in the database but are not offered in the normal interface.
-- The API app is a placeholder; the mobile and web clients use Supabase directly.
+- Not deployed yet, and not yet verified on a physical Android device or against concurrent real database sessions; those checks are tracked in [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md).
+- Open launch items: server-side image validation, a Content-Security-Policy, an edge rate limit for the signed-out invitation preview, and a verified backup and restore routine.
+- A trip's currency is fixed at creation. Maps, bookings, notifications, offline mode, payment-gateway settlement and account deletion are not implemented.
+- Changes made by other members appear within about 30 seconds (polling, not Realtime).
 
 ## Attribution
 
-Photographs: [docs/PHOTO_CREDITS.md](docs/PHOTO_CREDITS.md). Design tokens and typography: [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md).
+Photographs: [docs/PHOTO_CREDITS.md](docs/PHOTO_CREDITS.md). Place data: GeoNames (CC BY 4.0) with live suggestions from [Open-Meteo](https://open-meteo.com/) ([docs/PLACES_DATA.md](docs/PLACES_DATA.md)). Fonts: Inter and Fraunces (SIL OFL, licences in `apps/app/public/fonts`). Design tokens: [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md).

@@ -188,7 +188,7 @@ function EditSection({ details, refetchDetails }: { details: TripDetails; refetc
         currency={trip.currency}
         place={{ value: place, onChange: setPlace }}
       />
-      {/* Locked: update_trip cannot change a currency and a table trigger refuses it (docs/CURRENCY_PROPOSAL.md). */}
+      {/* Locked: update_trip cannot change a currency and a table trigger refuses it. */}
       <CurrencyPicker label="Trip currency" testID="edit-currency" value={trip.currency} onChange={() => undefined} disabled helper={CURRENCY_LOCKED_MESSAGE} />
       <View style={wide ? { flexDirection: 'row-reverse', gap: spacing.sm, justifyContent: 'flex-start' } : { gap: spacing.sm }}>
         <View style={wide ? { minWidth: 180 } : undefined}>

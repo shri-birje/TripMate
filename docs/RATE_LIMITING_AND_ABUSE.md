@@ -15,7 +15,7 @@ So limits for the product have to live **in Supabase** (Auth settings, database,
 
 | Area | Status | Where | Limit / behaviour |
 |---|---|---|---|
-| Sign-in, sign-up, password recovery, email sending, OTP | **Existing** (Supabase Auth, server side) | Dashboard > Authentication > Rate Limits | Defaults; built-in email is ~2/hour: configure custom SMTP and review the numbers before launch (checklist in `PRODUCTION_AUDIT.md`). The app also waits 60 s before "Send again" and shows enumeration-safe messages. |
+| Sign-in, sign-up, password recovery, email sending, OTP | **Existing** (Supabase Auth, server side) | Dashboard > Authentication > Rate Limits | Defaults; built-in email is ~2/hour: configure custom SMTP and review the numbers before launch (checklist in `PRODUCTION_READINESS.md`). The app also waits 60 s before "Send again" and shows enumeration-safe messages. |
 | Creating trips | **New (#29)** | trigger on `trips` | 15 per hour, 60 per day, per account |
 | Adding people (guests, approvals) | **New (#29)** | trigger on `trip_members` | 120 per hour |
 | Creating invitation links | **New (#29)** | trigger on `trip_invites` | 30 per hour |
@@ -26,7 +26,7 @@ So limits for the product have to live **in Supabase** (Auth settings, database,
 | Plan items (activities, tasks, packing) | **New (#29)** | four tables, one shared counter | 400 per hour (plus the existing per-trip list limits) |
 | Photo uploads (avatars, covers) | **New (#29)** | restrictive Storage insert policy | 20 uploads per hour per account and bucket; 8 files per avatar folder; 24 cover files across a person's administered trips; 4 per trip (#27) |
 | Destination search | **Existing + improved** (client) | `placesApi.ts` | no request before 3 letters, 350 ms debounce, abort stale requests, 50-query cache, offline answers first, live half pauses 60 s after a 429/5xx/timeout |
-| Expensive reads | **Existing** | PostgREST | Supabase's 8 s statement timeout for `authenticated`, 1 000-row response cap; the app pages ledgers; Home/Insights fan-out reduced this release (see `PERFORMANCE_REPORT.md`) |
+| Expensive reads | **Existing** | PostgREST | Supabase's 8 s statement timeout for `authenticated`, 1 000-row response cap; the app pages ledgers; Home/Insights fan-out reduced this release (see `PERFORMANCE.md`) |
 | `preview_invite` (signed out) | **Deferred (launch task)** | none | No account to count, so the database cannot key a limit on it. Tokens are 256 bits, hashed, and every unusable token gives the identical empty answer, so guessing is infeasible; the residual risk is load, not disclosure. Put an edge/WAF rate limit in front of the API host at launch (Cloudflare free plan). |
 | Per-IP limits, CAPTCHA on sign-up, account lockout | **Deferred** | none | Supabase Auth offers CAPTCHA (Turnstile/hCaptcha) in the dashboard; enable it before public launch if sign-up abuse appears. |
 | Profile updates, legal acceptance, onboarding state | **Deferred (low risk)** | none | Updates, not creations; bounded by row-level security and constraints. |

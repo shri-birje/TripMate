@@ -48,3 +48,12 @@ design-shots/
 # generated native projects (expo prebuild); never commit
 /apps/app/android/
 /apps/app/ios/
+
+# local assistant and private working folders (private notes live outside the repository, e.g. D:\TripMate-private)
+.claude/
+design-shots/
+ui-check-screenshots*/
+*.dump
+*.sql.gz
+*.apk
+*.aab

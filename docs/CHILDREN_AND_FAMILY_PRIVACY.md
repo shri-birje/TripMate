@@ -13,7 +13,7 @@ An adults-only signup rule answers 1 only. It does **not** make question 2 go aw
 
 - Accounts are for people **18 and over**. Signup and the first-session legal gate (migration #18) require an explicit "I am 18 or older" confirmation, recorded with a timestamp (`legal_acceptances`, kind `adult`).
 - TripMate collects **no date of birth, no identity document and no other age evidence**. A self-declaration is proportionate for a cost-splitting tool and avoids collecting more data about children (or adults) than needed.
-- If a child is found to hold an account, the support route is deletion (see `ACCOUNT_DELETION_ARCHITECTURE.md`); no parental-consent flow is built because no child account is intended.
+- If a child is found to hold an account, the support route is deletion; no parental-consent flow is built because no child account is intended.
 - This is the owner's stated starting point; it is a product decision to confirm (D-C1).
 
 ## 3. Children as guest participants

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { TestUsers, newDatabase } from './harness';
 
 /**
- * Prerequisites of the trip-deletion design (docs/TRIP_DELETION_DESIGN.md, section 12), proved against the real migrations in the real engine BEFORE any
+ * Prerequisites of the trip-deletion design (docs/TRIP_DELETION.md), proved against the real migrations in the real engine BEFORE any
  * deletion function is written: (a) deleting a trips row from inside a SECURITY DEFINER function removes every dependent row, (b) the append-only audit
  * exemptions let that cascade through but still refuse the same delete when it is aimed at an audit row directly, (c) Vault secrets of invitations go with
  * them, (d) no constraint trigger (last admin, balances, sums) blocks a whole-trip delete, (e) the lock every writer takes first is the trip row, and a late

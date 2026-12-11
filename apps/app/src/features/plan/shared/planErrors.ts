@@ -1,6 +1,6 @@
 import { isRateLimited } from '../../../lib/rateLimit';
 /**
- * Shared by the Plan screens (itinerary, packing, tasks, polls): maps the database error tokens of docs/M9_PLANNING.md to a friendly,
+ * Shared by the Plan screens (itinerary, packing, tasks, polls): maps the database error tokens of docs/PLANNING.md to a friendly,
  * fixed sentence. Other Plan code may import `planErrorFrom` / `PlanError`.
  *
  *   const { data, error } = await client.rpc('add_activity', args);

@@ -4,7 +4,7 @@
  * "Supported" means: the money engine (money.ts, formatMoney) stores every amount as an integer count of
  * 1/100 of the main unit, so ONLY currencies whose ISO 4217 minor unit is 2 decimals are safe. Zero-decimal
  * currencies (JPY, VND, KRW) and three-decimal ones (KWD, BHD, OMR) are deliberately absent: they need
- * per-currency minor-unit handling first (see docs/CURRENCY_PROPOSAL.md). The database only checks that a code
+ * per-currency minor-unit handling first (see docs/DESIGN_SYSTEM.md). The database only checks that a code
  * is three capital letters, so adding a 2-decimal currency here needs no migration.
  */
 export interface CurrencyInfo {
@@ -95,7 +95,7 @@ export function defaultTripCurrency(profilePreference: string | null | undefined
   return isSupportedCurrency(profilePreference) ? profilePreference : DEFAULT_CURRENCY;
 }
 
-/** Until the backend allows it (see docs/CURRENCY_PROPOSAL.md) update_trip cannot change a currency and a table trigger refuses it. */
+/** Until the backend allows it (see docs/DESIGN_SYSTEM.md) update_trip cannot change a currency and a table trigger refuses it. */
 export const CURRENCY_CHANGE_SUPPORTED_BY_BACKEND = false;
 export const CURRENCY_LOCKED_MESSAGE = 'Trip currency is set when the trip is created.';
 

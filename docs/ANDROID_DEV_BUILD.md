@@ -1,6 +1,6 @@
 ﻿# Android development build (TripMate)
 
-Status: the debug APK builds on the PC (2026-12-08, Gradle BUILD SUCCESSFUL). Nothing has been verified on a physical device yet. Verification plan context: see the private development notes section 4/5. Google setup: [GOOGLE_AUTH_SETUP.md](GOOGLE_AUTH_SETUP.md).
+A development build (not Expo Go) is required for Google sign-in and native modules. The debug APK builds locally with Gradle; verify it on a physical device before relying on it. Google setup: [GOOGLE_AUTH_SETUP.md](GOOGLE_AUTH_SETUP.md).
 
 Expo Go cannot run the Google flow; a development build is required.
 

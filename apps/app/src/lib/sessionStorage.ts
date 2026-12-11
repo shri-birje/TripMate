@@ -8,7 +8,7 @@ import { createChunkedStorage, type KeyValueStore } from './chunkedStorage';
  *    in small pieces (see chunkedStorage.ts).
  *  - Website: the browser's localStorage. Browsers offer nothing safer for
  *    this; that is why the website will also send strict security headers
- *    (see docs/SECURITY_ARCHITECTURE.md).
+ *    (see docs/SECURITY.md).
  */
 const nativeBackend: KeyValueStore = {
   getItem: (key) => SecureStore.getItemAsync(key),

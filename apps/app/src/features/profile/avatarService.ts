@@ -1,5 +1,5 @@
 /**
- * Profile photos (M8, docs/PROFILE_PHOTO_PROPOSAL.md). Pure rules first, then the storage calls. The database and the Storage policies are the
+ * Profile photos (M8). Pure rules first, then the storage calls. The database and the Storage policies are the
  * real enforcement (migration #17: a private bucket, JPEG only, 512 KB, own folder only, read by the owner and people sharing an active trip).
  * These checks give friendly early answers; they are never the only protection.
  */

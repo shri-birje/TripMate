@@ -36,7 +36,7 @@ const KIND_LABEL: Record<string, string> = { terms: 'Terms of service', privacy:
 
 /**
  * Privacy and data: where a person sees what TripMate holds about them, corrects it, downloads it, and reads their rights. Every control here does something
- * real. Account deletion and consent management are deferred (docs/ACCOUNT_DELETION_ARCHITECTURE.md) and deliberately NOT shown as controls.
+ * real. Account deletion and consent management are deferred (the account-deletion design) and deliberately NOT shown as controls.
  */
 export default function PrivacyDataScreen() {
   const router = useRouter();

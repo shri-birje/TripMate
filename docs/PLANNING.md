@@ -1,7 +1,6 @@
-# M9 Trip planning: database and core contract
+# Trip planning: database and core contract
 
-Itinerary, packing (personal + shared), travel tasks, group polls, Plan hub summary. Written for the UI agents. Core helpers live in
-`packages/core/src/plan*.ts` (exported from `@tripmate/core`); DB in migrations #20 to #26 below (seven migrations). LOCAL ONLY until approved.
+Itinerary, packing (personal and shared), travel tasks, group polls and the Plan hub summary. Core helpers live in `packages/core/src/plan*.ts` (exported from `@tripmate/core`); the database side is migrations 20261210200000 to 20261210235000.
 
 ## Migration order
 `...20261209100000_trip_destination_place` (#20) -> `20261210100000_onboarding_state` (#21) -> `20261210200000_plan_itinerary` (#22; also defines private `plan_context`) -> `20261210210000_plan_packing` (#23; also `plan_check_assignee`) -> `20261210220000_plan_tasks` (#24) -> `20261210230000_plan_polls` (#25) -> `20261210235000_plan_summary` (#26).

@@ -4,7 +4,7 @@ import type { PlanFakeHandler } from './types';
  * Fake Supabase handlers for the itinerary feature and the Plan summary (browser checks only).
  * State lives in ctx.backend.plan.itinerary = { rows: ActivityRow[], failWith?: string (a DB token to answer every write with), delayMs?: number, log: string[] }.
  * Summary extras for the other features can be injected with ctx.backend.plan.summaryExtra (merged over the zeros).
- * Mirrors the contract in docs/M9_PLANNING.md: membership (trip_not_found), archived (trip_archived), version_conflict, not_allowed for delete by a
+ * Mirrors the contract in docs/PLANNING.md: membership (trip_not_found), archived (trip_archived), version_conflict, not_allowed for delete by a
  * non-creator non-admin, reorder_mismatch.
  */
 let seq = 0;

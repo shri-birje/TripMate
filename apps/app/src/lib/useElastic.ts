@@ -1,128 +1,166 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, PanResponder, Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import { DEFAULT_REFRESH_ZONE, REFRESH_HOLD, REFRESH_PULL, edgeOfDrag, mayRefresh, rubber, type Edge } from './elastic';
+import { hapticSelect } from './haptics';
+import { ElasticMachine, REFRESH_HOLD, settleWithin } from './elastic';
 
 /**
- * Elastic edges and pull-to-refresh for a page, drawn by us so they look and behave the same on every Android phone (the system's own edge effect
- * is a faint glow or stretch on some versions and absent on others) and so a refresh can be limited to a pull that starts in the page's upper part.
+ * iOS-style rubber-banding and pull-to-refresh for a scrolling page, drawn by us so it is identical on every Android phone (see elastic.ts for the rules).
  *
- *  - Pulling down at the top, or pushing up at the bottom, stretches the page like a rubber band and springs back on release. It never loads anything.
- *  - A pull that BEGAN at the top inside the refresh zone and passes the threshold starts a refresh when released; the page rests a little lower with a
- *    spinner until the request finishes (no fixed timer: the spinner ends when the refresh does).
- *  - Normal scrolling is untouched: the gesture is taken over only when a mostly-vertical drag runs into an edge. A press-and-hold that does not move is
- *    left to the long-press menu. The page offset is read from scroll events into a ref, so no React render happens per frame; the stretch is a
- *    transform on the native thread.
- *  - Reduced motion: no stretch; the refresh still works and shows only the spinner.
- * Native only: on the website the browser scrolls and nothing here is attached.
+ *  - Pulling down at the top, or pushing up at the bottom, moves the WHOLE page beyond its end, following the finger with growing resistance, and springs
+ *    back on release. A quick flick that reaches an end gives a small bounce. Only the page content moves; the navigation bar stays where it is.
+ *  - A pull down from the top that passes the threshold starts a refresh when released: the page rests a little lower with a visible spinner until the real
+ *    refresh ends (no timer; a refresh that hangs is released after `maxMs`). Releasing earlier just springs back. The bottom never refreshes.
+ *  - The gesture is taken over only when a mostly-vertical drag pushes out past an end, so normal scrolling, taps, sideways swipes and long-presses are
+ *    untouched. The offset is read from scroll events into refs, the stretch is a transform on the native thread: no React render per frame.
+ *  - Reduced motion: the page does not move; the spinner alone shows the pull and the refresh.
+ * Android only. iOS keeps its own bounce (and the platform RefreshControl); the website uses the browser's.
  */
-export function useElastic(opts: { enabled: boolean; reduced: boolean; refresh: (() => Promise<unknown>) | null; zoneRef?: { current: number } }) {
-  const pullY = useRef(new Animated.Value(0)).current;
+export function useElastic(opts: { enabled: boolean; reduced: boolean; refresh: (() => Promise<unknown>) | null; maxMs?: number }) {
+  const machine = useRef(new ElasticMachine()).current;
+  const pull = useRef(new Animated.Value(0)).current;
+  const armed = useRef(new Animated.Value(0)).current;
+  const spin = useRef(new Animated.Value(0)).current;
   const [refreshing, setRefreshing] = useState(false);
-  const offsetY = useRef(0);
   const contentH = useRef(0);
   const viewH = useRef(0);
-  const viewTop = useRef(0);
-  const host = useRef<{ measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) => void } | null>(null);
   const live = useRef(opts);
   live.current = opts;
-  const g = useRef({ edge: null as Edge | null, base: 0, offsetAtStart: 0, startedAtTop: false, startY: 0, refreshAllowed: false, running: false }).current;
+  const loop = useRef<Animated.CompositeAnimation | null>(null);
 
-  const settle = useCallback(
-    (to: number) => {
+  const spring = useCallback(
+    (to: number, velocity = 0) => {
       if (live.current.reduced) {
-        pullY.setValue(0);
+        pull.setValue(to);
         return;
       }
-      Animated.spring(pullY, { toValue: to, useNativeDriver: true, stiffness: 220, damping: 22, mass: 0.9 }).start();
+      Animated.spring(pull, { toValue: to, velocity, useNativeDriver: true, stiffness: 240, damping: 24, mass: 0.9 }).start();
     },
-    [pullY],
+    [pull],
+  );
+  const setArmed = useCallback(
+    (on: boolean) => {
+      Animated.timing(armed, { toValue: on ? 1 : 0, duration: 120, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
+    },
+    [armed],
   );
 
   const run = useCallback(async () => {
     const refresh = live.current.refresh;
-    if (!refresh || g.running) return;
-    g.running = true;
+    if (!refresh || machine.running) return;
+    machine.running = true;
     setRefreshing(true);
-    if (!live.current.reduced) settle(REFRESH_HOLD);
+    spring(REFRESH_HOLD);
+    spin.setValue(0);
+    loop.current = Animated.loop(Animated.timing(spin, { toValue: 1, duration: 800, easing: Easing.linear, useNativeDriver: true }));
+    loop.current.start();
     try {
-      await refresh();
-    } catch {
-      /* the caller tells the person; the spinner just ends */
+      await settleWithin(refresh(), live.current.maxMs ?? 25_000);
     } finally {
-      g.running = false;
+      loop.current?.stop();
+      machine.running = false;
       setRefreshing(false);
-      settle(0);
+      armed.setValue(0);
+      spring(0);
     }
-  }, [g, settle]);
+  }, [armed, machine, spin, spring]);
 
   const responder = useMemo(
     () =>
       PanResponder.create({
-        onStartShouldSetPanResponderCapture: () => {
-          g.offsetAtStart = offsetY.current; // where the page was when this finger landed
-          return false;
-        },
-        onMoveShouldSetPanResponderCapture: (_e, s) => {
-          if (!live.current.enabled || g.running) return false;
-          const maxOffsetY = Math.max(0, contentH.current - viewH.current);
-          const edge = edgeOfDrag({ dx: s.dx, dy: s.dy, offsetY: offsetY.current, maxOffsetY });
-          if (!edge) return false;
-          g.edge = edge;
-          g.base = s.dy; // the drag counts from where the edge was reached, not from where the finger landed
-          g.startedAtTop = edge === 'top' && g.offsetAtStart <= 0.5; // the page was already at the top when the finger landed (not scrolled up to it)
-          g.startY = s.y0 - viewTop.current;
-          g.refreshAllowed = mayRefresh({ startedAtTop: g.startedAtTop, startY: g.startY, zone: live.current.zoneRef?.current ?? DEFAULT_REFRESH_ZONE, hasRefresh: live.current.refresh !== null });
-          return true;
-        },
+        onMoveShouldSetPanResponderCapture: (_e, s) => (live.current.enabled && machine.capture(s.dx, s.dy) !== null),
+        onPanResponderGrant: () => pull.stopAnimation(),
         onPanResponderTerminationRequest: () => false,
         onShouldBlockNativeResponder: () => true,
         onPanResponderMove: (_e, s) => {
-          const d = g.edge === 'top' ? s.dy - g.base : g.base - s.dy; // positive = further past the edge
-          if (live.current.reduced) return;
-          const r = rubber(Math.max(0, d));
-          pullY.setValue(g.edge === 'top' ? r : -r);
+          const m = machine.move(s.dy);
+          pull.setValue(m.stretch);
+          if (m.crossed) {
+            setArmed(m.armed);
+            if (m.armed) hapticSelect();
+          }
         },
         onPanResponderRelease: (_e, s) => {
-          const d = g.edge === 'top' ? s.dy - g.base : g.base - s.dy;
-          const edge = g.edge;
-          g.edge = null;
-          if (edge === 'top' && g.refreshAllowed && d >= REFRESH_PULL) void run();
-          else settle(0);
+          const r = machine.release();
+          if (r.action === 'refresh' && live.current.refresh) void run();
+          else {
+            setArmed(false);
+            spring(0, s.vy * 0.2);
+          }
         },
         onPanResponderTerminate: () => {
-          g.edge = null;
-          if (!g.running) settle(0);
+          machine.cancel();
+          setArmed(false);
+          if (!machine.running) spring(0);
         },
       }),
-    [g, pullY, run, settle],
+    [machine, pull, run, setArmed, spring],
   );
 
-  useEffect(() => () => pullY.stopAnimation(), [pullY]);
+  useEffect(
+    () => () => {
+      pull.stopAnimation();
+      loop.current?.stop();
+    },
+    [pull],
+  );
 
-  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    offsetY.current = e.nativeEvent.contentOffset.y;
-  }, []);
+  const onScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const maxY = Math.max(0, contentH.current - viewH.current);
+      const hit = machine.scroll(e.nativeEvent.contentOffset.y, Date.now(), maxY);
+      if (hit && !live.current.reduced && !machine.running) {
+        // a flick reached an end: a small, quick bounce out and back
+        pull.stopAnimation();
+        Animated.sequence([
+          Animated.spring(pull, { toValue: hit.bounce, useNativeDriver: true, stiffness: 520, damping: 26, mass: 0.8 }),
+          Animated.spring(pull, { toValue: 0, useNativeDriver: true, stiffness: 260, damping: 22, mass: 0.9 }),
+        ]).start();
+      }
+    },
+    [machine, pull],
+  );
   const onContentSizeChange = useCallback((_w: number, h: number) => {
     contentH.current = h;
   }, []);
   const onLayout = useCallback((e: LayoutChangeEvent) => {
     viewH.current = e.nativeEvent.layout.height;
-    host.current?.measureInWindow((_x, y) => {
-      viewTop.current = y;
-    });
   }, []);
+  const onTouchStart = useCallback(() => {
+    machine.touchStart();
+    if (!machine.running) pull.stopAnimation(); // a new touch takes hold of a bounce that is still settling
+  }, [machine, pull]);
+  const onTouchEnd = useCallback(() => machine.touchEnd(), [machine]);
 
-  const attach = opts.enabled && Platform.OS !== 'web';
+  const attach = opts.enabled && Platform.OS === 'android';
   return {
     attach,
-    host,
-    pullY,
+    pull,
+    armed,
+    spin,
     refreshing,
-    panHandlers: attach ? responder.panHandlers : {},
-    scrollProps: attach ? { onScroll, onContentSizeChange, scrollEventThrottle: 16, bounces: false, overScrollMode: 'never' as const } : {},
+    panHandlers: attach ? { ...responder.panHandlers, onTouchStart, onTouchEnd, onTouchCancel: onTouchEnd } : {},
+    scrollProps: attach ? { onScroll, onContentSizeChange, scrollEventThrottle: 16, overScrollMode: 'never' as const } : {},
     onLayout,
-    /** The spinner's opacity: it fades in as the page is pulled down (it is shown at once while refreshing). */
-    indicatorOpacity: pullY.interpolate({ inputRange: [0, 24, REFRESH_HOLD], outputRange: [0, 0.35, 1], extrapolate: 'clamp' }),
-    easing: Easing.out(Easing.cubic),
   };
+}
+
+/**
+ * Pull-to-refresh state for platforms that use the system's own control (iOS): `refreshing` is true exactly while the real refresh runs, a second pull
+ * while one runs is ignored, and a refresh that hangs is released after `maxMs`.
+ */
+export function usePullRefresh(refresh: () => Promise<unknown>, maxMs = 25_000) {
+  const [refreshing, setRefreshing] = useState(false);
+  const running = useRef(false);
+  const latest = useRef(refresh);
+  latest.current = refresh;
+  const onRefresh = useCallback(() => {
+    if (running.current) return;
+    running.current = true;
+    setRefreshing(true);
+    void settleWithin(latest.current(), maxMs).finally(() => {
+      running.current = false;
+      setRefreshing(false);
+    });
+  }, [maxMs]);
+  return { refreshing, onRefresh };
 }

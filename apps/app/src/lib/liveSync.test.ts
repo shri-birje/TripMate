@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LIVE_INTERVAL_MS, LIVE_ROOTS, anyActiveError, isLiveQueryKey, singleFlight } from './liveSync';
+import { LIVE_INTERVAL_MS, LIVE_ROOTS, anyActiveError, isLiveQueryKey, singleFlight, homeRefreshPredicate } from './liveSync';
 
 describe('live sync rules', () => {
   it('re-reads only data other members can change, and never account-private or fan-out keys', () => {
@@ -54,5 +54,21 @@ describe('liveScopePredicate', () => {
     expect(home(['trips', 'u'])).toBe(true);
     expect(home(['repayments', 'u', 't1'])).toBe(false);
     expect(home(['trip-details', 'u', 't1'])).toBe(false);
+  });
+});
+
+describe('homeRefreshPredicate', () => {
+  const p = homeRefreshPredicate('u1');
+  it('covers the trip list and the per-trip summary figures of this account only', () => {
+    expect(p(['trips', 'u1'])).toBe(true);
+    expect(p(['trip-details', 'u1', 't1'])).toBe(true);
+    expect(p(['repayments', 'u1', 't1'])).toBe(true);
+    expect(p(['repayment-reversals', 'u1', 't1'])).toBe(true);
+    expect(p(['home-pending', 'u1'])).toBe(true);
+    expect(p(['expenses', 'u1', 't1'])).toBe(true); // the focus trip's spending figure
+    expect(p(['trips', 'u2'])).toBe(false);
+  });
+  it('leaves Insights, invitations, avatars, plan and everything else alone', () => {
+    for (const root of ['insights', 'trip-invites', 'member-avatars', 'trip-cover-url', 'itinerary', 'plan-summary']) expect(p([root, 'u1', 't1'])).toBe(false);
   });
 });

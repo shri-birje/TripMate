@@ -1,14 +1,82 @@
+import type { PreviewKey } from '../features/site/siteContent';
+import type { IconName } from '../components/Icon';
+import type { PhotoSlug } from './photoCatalog';
 import type { SceneKind } from './sceneKind';
 
 /**
- * The short, optional introduction for new people: three screens, each skippable, shown once per account (web and phone).
- * It asks for no permission, creates nothing, and never delays an invitation: if the person arrived through an invite or a claim link, it is
+ * The short, optional introduction for new people: four swipeable screens, each skippable, shown once per account (web and phone).
+ * It asks for no permission, creates nothing, and never delays an invitation: if the person arrived through an invitation or a claim link, it is
  * skipped so they land on the invitation. Acceptance of the legal terms is NOT part of it and cannot be skipped (see LegalGate).
+ * Only things the app really does are described; TripMate keeps the tally and never handles money.
  */
-export const ONBOARDING_SLIDES: readonly { key: string; title: string; body: string; scene: SceneKind }[] = [
-  { key: 'your-way', title: 'Travel your way', body: 'Solo, with family or with friends. Everyone gets the right view of the trip.', scene: 'mountain' },
-  { key: 'spend-smarter', title: 'Spend smarter', body: 'Split costs, keep some private, set a budget and record repayments.', scene: 'coast' },
-  { key: 'understand', title: 'Understand your spending', body: 'See where your money went on a trip, and across all your trips.', scene: 'lake' },
+export interface OnboardingSlide {
+  key: string;
+  title: string;
+  body: string;
+  /** A scenic photograph behind the picture, with a fallback illustration. */
+  scene: SceneKind;
+  photo: PhotoSlug;
+  /** A screenshot of the real app (synthetic data) shown in a phone; null for the opening screen. */
+  preview: PreviewKey | null;
+  /** Short visual cues instead of a feature list. */
+  cues: { icon: IconName; label: string }[];
+}
+
+export const ONBOARDING_SLIDES: readonly OnboardingSlide[] = [
+  {
+    key: 'welcome',
+    title: 'Your journey starts here',
+    body: 'Organise trips, plan together and keep every shared cost in one place.',
+    scene: 'mountain',
+    photo: 'mountain-1',
+    preview: null,
+    cues: [
+      { icon: 'route', label: 'Trips' },
+      { icon: 'split', label: 'Expenses' },
+      { icon: 'users', label: 'Together' },
+    ],
+  },
+  {
+    key: 'plan',
+    title: 'Plan together, travel better',
+    body: 'Build the itinerary, share packing lists and tasks, and let the group decide with polls.',
+    scene: 'lake',
+    photo: 'lake-1',
+    preview: 'plan',
+    cues: [
+      { icon: 'route', label: 'Itinerary' },
+      { icon: 'bag', label: 'Packing' },
+      { icon: 'check', label: 'Tasks' },
+      { icon: 'users', label: 'Polls and invites' },
+    ],
+  },
+  {
+    key: 'split',
+    title: 'Split expenses, not friendships',
+    body: 'Record who paid, split it your way and see who owes whom. You settle up outside the app and record it here.',
+    scene: 'coast',
+    photo: 'beach-1',
+    preview: 'expenses',
+    cues: [
+      { icon: 'lock', label: 'Shared or private' },
+      { icon: 'split', label: 'Four ways to split' },
+      { icon: 'scale', label: 'Live balances' },
+      { icon: 'check', label: 'Repayments' },
+    ],
+  },
+  {
+    key: 'spend',
+    title: 'Travel smarter, spend better',
+    body: 'Set trip and personal budgets in your trip’s currency, and see where the money goes across all your trips.',
+    scene: 'coast',
+    photo: 'cliffs-1',
+    preview: 'budget',
+    cues: [
+      { icon: 'tag', label: 'Category budgets' },
+      { icon: 'insights', label: 'Insights' },
+      { icon: 'globe', label: 'Many currencies' },
+    ],
+  },
 ];
 
 /**
@@ -27,3 +95,9 @@ export function shouldShowOnboarding(a: { signedIn: boolean; pending: boolean | 
 
 /** The invitation / claim-link screen: the introduction must never sit in front of it. */
 export const isInviteRoute = (pathname: string | null | undefined): boolean => typeof pathname === 'string' && /^\/join(\/|$)/.test(pathname);
+
+/** The page a horizontal position belongs to (clamped), for a paged scroller `width` px wide. */
+export function pageAt(x: number, width: number, count: number): number {
+  if (!(width > 0) || !Number.isFinite(x)) return 0;
+  return Math.max(0, Math.min(count - 1, Math.round(x / width)));
+}

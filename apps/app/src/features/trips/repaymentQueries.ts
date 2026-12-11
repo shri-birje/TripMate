@@ -95,6 +95,7 @@ export function repaymentMutations(client: RepaymentClient, queryClient: QueryCl
     Promise.all([
       queryClient.invalidateQueries({ queryKey: repaymentsKey(userId, tripId) }),
       queryClient.invalidateQueries({ queryKey: reversalsKey(userId, tripId) }),
+      queryClient.invalidateQueries({ queryKey: ['home-pending', userId] }), // Home's "waiting for you" count
       queryClient.invalidateQueries({ queryKey: balancesKey(userId, tripId) }), // official balances and the settlement suggestions
       repaymentId === undefined
         ? queryClient.invalidateQueries({ queryKey: ['repayment-events', userId, tripId] }) // every history of this trip

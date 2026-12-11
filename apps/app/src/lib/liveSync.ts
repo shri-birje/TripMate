@@ -11,7 +11,7 @@ export const LIVE_INTERVAL_MS = 30_000;
 
 /** The first element of the query keys that hold data other members can change. Every one of these keys carries the signed-in user id, so a switch of account never shares a cache. */
 export const LIVE_ROOTS: ReadonlySet<string> = new Set([
-  'trips', 'trip-details', 'expenses', 'expense-balances', 'expense-history',
+  'trips', 'home-pending', 'trip-details', 'expenses', 'expense-balances', 'expense-history',
   'repayments', 'repayment-reversals', 'repayment-events',
   'trip-invites', 'join-requests', 'member-avatars',
   'plan-summary', 'plan-itinerary', 'packing', 'tasks', 'plan-polls',
@@ -46,5 +46,14 @@ export function anyActiveError(queries: { isActive(): boolean; state: { status: 
  *   Home            only the trip list (the per-trip "waiting for you" reads are refreshed when they go stale, never on a timer).
  */
 export function liveScopePredicate(tripId: string | null): (key: readonly unknown[]) => boolean {
-  return (key) => isLiveQueryKey(key) && (tripId ? key[2] === tripId : key[0] === 'trips');
+  return (key) => isLiveQueryKey(key) && (tripId ? key[2] === tripId : key[0] === 'trips' || key[0] === 'home-pending');
+}
+
+/**
+ * What a pull-to-refresh on Home re-reads: the trip list and the per-trip figures behind the "waiting for you" summary (trip details, repayments,
+ * corrections). Nothing else that happens to be mounted (Insights, other tabs, screens left behind) is touched, so a pull costs about what opening Home costs.
+ */
+const HOME_ROOTS = new Set(['trips', 'home-pending', 'trip-details', 'repayments', 'repayment-reversals', 'expenses', 'expense-balances', 'my-budget']);
+export function homeRefreshPredicate(userId: string | null): (key: readonly unknown[]) => boolean {
+  return (key) => typeof key[0] === 'string' && HOME_ROOTS.has(key[0]) && key[1] === userId;
 }

@@ -50,8 +50,8 @@ const LABELS: Record<PreviewKey, string> = {
   budget: 'Sample trip and personal budgets',
 };
 
-/** A phone (dark bezel, rounded corners, speaker notch) around a screenshot of the app, scaled as one piece. */
-export function ScreenshotPreview({ shot, scale }: { shot: PreviewKey; scale: number }) {
+/** A phone (dark bezel, rounded corners, speaker notch) around a screenshot of the app, scaled as one piece. `offsetY` slides the picture up (in screen px) to show a lower part of it. */
+export function ScreenshotPreview({ shot, scale, offsetY = 0 }: { shot: PreviewKey; scale: number; offsetY?: number }) {
   const { colors, scheme } = useTheme();
   const bezel = scheme === 'dark' ? colors.surface2 : colors.textPrimary;
   const edge = scheme === 'dark' ? colors.textSecondary : colors.textPrimary;
@@ -63,7 +63,7 @@ export function ScreenshotPreview({ shot, scale }: { shot: PreviewKey; scale: nu
         style={{ width: PHONE_W, height: PHONE_H, transform: [{ scale }], transformOrigin: 'top left', backgroundColor: bezel, borderRadius: 52, borderWidth: 1.5, borderColor: edge, padding: BEZEL - 1.5 }}
       >
         <View style={{ width: SCREEN_W, height: SCREEN_H, borderRadius: 40, overflow: 'hidden', backgroundColor: colors.background }}>
-          <Image source={SHOTS[scheme][shot]} accessible={false} resizeMode="cover" style={{ width: SCREEN_W, height: SCREEN_H }} testID={`preview-image-${shot}`} />
+          <Image source={SHOTS[scheme][shot]} accessible={false} resizeMode="cover" style={{ width: SCREEN_W, height: SCREEN_H, marginTop: -offsetY }} testID={`preview-image-${shot}`} />
           <View style={{ position: 'absolute', top: 10, alignSelf: 'center', width: 92, height: 24, borderRadius: 12, backgroundColor: bezel }} />
         </View>
       </View>

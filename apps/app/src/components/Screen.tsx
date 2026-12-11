@@ -1,12 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Animated, Easing, KeyboardAvoidingView, Platform, ScrollView, View, useWindowDimensions } from 'react-native';
+import { Animated, Easing, KeyboardAvoidingView, Platform, RefreshControl, ScrollView, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { contentMaxWidth } from '../lib/layout';
 import { LIVE_INTERVAL_MS, anyActiveError, isLiveQueryKey, liveScopePredicate, singleFlight } from '../lib/liveSync';
 import { isForeground, useForegroundSignal } from '../lib/useForegroundSignal';
-import { useElastic } from '../lib/useElastic';
+import { useElastic, usePullRefresh } from '../lib/useElastic';
+import { PullSpinner } from './PullSpinner';
 import { useLayoutMode } from '../lib/useLayoutMode';
 import { duration, useReducedMotion } from '../theme/motion';
 import { spacing } from '../theme/tokens';
@@ -29,11 +30,9 @@ export interface ScreenProps {
   live?: boolean;
   /** How often, in ms, the open screen re-reads its live data (default LIVE_INTERVAL_MS). */
   liveMs?: number;
-  /** Phones: a pull starts a refresh only when it begins within this many px of the top of the page (default 320). Home passes its header, summary and tabs. */
-  refreshZoneRef?: { current: number };
 }
 
-export function Screen({ children, onRefresh, live = true, liveMs = LIVE_INTERVAL_MS, refreshZoneRef }: ScreenProps) {
+export function Screen({ children, onRefresh, live = true, liveMs = LIVE_INTERVAL_MS }: ScreenProps) {
   const { colors } = useTheme();
   const qc = useQueryClient();
   const toast = useToast();
@@ -95,7 +94,8 @@ export function Screen({ children, onRefresh, live = true, liveMs = LIVE_INTERVA
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
-  const elastic = useElastic({ enabled: true, reduced, refresh: refreshAll, zoneRef: refreshZoneRef });
+  const elastic = useElastic({ enabled: true, reduced, refresh: refreshAll });
+  const pull = usePullRefresh(refreshAll); // iOS: the system's own control
   const t = useRef(new Animated.Value(reduced ? 1 : 0)).current;
   useEffect(() => {
     if (reduced) {
@@ -108,19 +108,18 @@ export function Screen({ children, onRefresh, live = true, liveMs = LIVE_INTERVA
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={{ flex: 1, backgroundColor: colors.background }}>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View ref={elastic.host as never} onLayout={elastic.onLayout} style={{ flex: 1 }} {...elastic.panHandlers}>
-          {elastic.attach && (
-            // the refresh spinner sits above the page and shows as the page is pulled down
-            <Animated.View pointerEvents="none" testID="refresh-indicator" style={{ position: 'absolute', top: 10, left: 0, right: 0, alignItems: 'center', zIndex: 1, opacity: elastic.refreshing ? 1 : reduced ? 0 : elastic.indicatorOpacity }}>
-              <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.border }}>
-                <ActivityIndicator animating={elastic.refreshing} color={colors.primaryText} />
-              </View>
-            </Animated.View>
-          )}
+        <View onLayout={elastic.onLayout} style={{ flex: 1 }} {...elastic.panHandlers}>
+          {elastic.attach && <PullSpinner pull={elastic.pull} armed={elastic.armed} spin={elastic.spin} />}
           <ScrollView
             keyboardShouldPersistTaps="handled"
-            // Native: the elastic stretch and the pull-to-refresh are ours (lib/useElastic); the system's own edge effect is switched off so nothing doubles up.
+            // Android: one gesture (lib/useElastic) gives the rubber-band at both ends AND pull-to-refresh at the top, with our own spinner.
+            // iOS: the system's bounce and RefreshControl. Website: the browser's own scrolling.
             {...elastic.scrollProps}
+            refreshControl={
+              Platform.OS !== 'ios' ? undefined : (
+                <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} colors={[colors.primaryText]} progressBackgroundColor={colors.surface} tintColor={colors.primaryText} />
+              )
+            }
             contentContainerStyle={{ alignItems: 'center', padding: width < 700 ? spacing.md : spacing.lg, paddingBottom: spacing.xl * 2 + insets.bottom }}
           >
             <Animated.View
@@ -132,7 +131,7 @@ export function Screen({ children, onRefresh, live = true, liveMs = LIVE_INTERVA
                 transform: [{ translateY: t.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }],
               }}
             >
-              <Animated.View style={elastic.attach ? { transform: [{ translateY: elastic.pullY }] } : undefined}>{children}</Animated.View>
+              <Animated.View style={elastic.attach && !reduced ? { transform: [{ translateY: elastic.pull }] } : undefined}>{children}</Animated.View>
             </Animated.View>
           </ScrollView>
         </View>

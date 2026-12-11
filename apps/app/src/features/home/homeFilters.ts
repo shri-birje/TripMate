@@ -2,66 +2,37 @@ import { tripPhase, type Trip } from '@tripmate/core';
 import { searchTripsByName } from '../trips/tripSearch';
 
 /**
- * Quick-filter chips for the expandable search on Home (phone). They are built from the trips the person actually has: a status chip only when
- * at least one trip has that status, and the places they travel to most. Nothing is invented. One chip can be active at a time; it narrows the
- * trips (and combines with the words typed in the search box).
+ * The status filter under the open search on Home (phone): always the same four choices in the same order (All, Completed, Ongoing, Upcoming),
+ * All selected by default. Each shows how many trips would match the words typed so far. Nothing is built from trip names, destinations or earlier
+ * searches. Archived trips are never listed (they have their own screen).
  */
-export type HomeChip = { id: string; kind: 'phase' | 'place'; label: string; count: number };
+export type StatusFilter = 'all' | 'completed' | 'ongoing' | 'upcoming';
+export type HomeChip = { id: StatusFilter; label: string; count: number };
 
-const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+export const DEFAULT_STATUS: StatusFilter = 'all';
 
-/** The main place of a destination: the part before the first comma ("Coorg, Karnataka" -> "Coorg"). */
-export function placeKey(destination: string): string {
-  return fold(destination.split(',')[0] ?? '');
-}
-const placeLabel = (destination: string) => (destination.split(',')[0] ?? '').trim();
-
-const PHASES: { id: 'ongoing' | 'upcoming' | 'completed'; label: string }[] = [
+const STATUSES: { id: StatusFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'completed', label: 'Completed' },
   { id: 'ongoing', label: 'Ongoing' },
   { id: 'upcoming', label: 'Upcoming' },
-  { id: 'completed', label: 'Completed' },
 ];
 
-export const MAX_PLACE_CHIPS = 4;
-
-/** Archived trips are not on Home, so they never produce a chip. */
-export function buildHomeChips(trips: readonly Trip[], today: string): HomeChip[] {
+/** Not archived, and matching the typed words (trip name, the same rule as the Search screen). */
+function matching(trips: readonly Trip[], query: string): Trip[] {
   const live = trips.filter((t) => t.status !== 'archived');
-  const chips: HomeChip[] = [];
-  for (const p of PHASES) {
-    const count = live.filter((t) => tripPhase(t.startDate, t.endDate, today) === p.id).length;
-    if (count > 0) chips.push({ id: `phase:${p.id}`, kind: 'phase', label: p.label, count });
-  }
-  const places = new Map<string, { label: string; count: number }>();
-  for (const t of live) {
-    const key = placeKey(t.destination);
-    if (!key) continue;
-    const entry = places.get(key);
-    if (entry) entry.count += 1;
-    else places.set(key, { label: placeLabel(t.destination), count: 1 });
-  }
-  [...places.entries()]
-    .sort((a, b) => b[1].count - a[1].count || a[1].label.localeCompare(b[1].label))
-    .slice(0, MAX_PLACE_CHIPS)
-    .forEach(([key, v]) => chips.push({ id: `place:${key}`, kind: 'place', label: v.label, count: v.count }));
-  return chips;
+  if (query.trim() === '') return live;
+  const hit = new Set(searchTripsByName(live, query).map((t) => t.id));
+  return live.filter((t) => hit.has(t.id));
 }
 
-/** Trips for Home: not archived, narrowed by the typed words (trip name, same rule as the Search screen) and by the active chip. */
-export function filterHomeTrips(trips: readonly Trip[], query: string, chipId: string | null, today: string): Trip[] {
-  let list = trips.filter((t) => t.status !== 'archived');
-  if (query.trim() !== '') {
-    const matched = new Set(searchTripsByName(list, query).map((t) => t.id));
-    list = list.filter((t) => matched.has(t.id));
-  }
-  if (chipId) {
-    if (chipId.startsWith('phase:')) {
-      const phase = chipId.slice('phase:'.length);
-      list = list.filter((t) => tripPhase(t.startDate, t.endDate, today) === phase);
-    } else if (chipId.startsWith('place:')) {
-      const key = chipId.slice('place:'.length);
-      list = list.filter((t) => placeKey(t.destination) === key);
-    }
-  }
-  return list;
+export function buildHomeChips(trips: readonly Trip[], today: string, query = ''): HomeChip[] {
+  const list = matching(trips, query);
+  return STATUSES.map((s) => ({ id: s.id, label: s.label, count: s.id === 'all' ? list.length : list.filter((t) => tripPhase(t.startDate, t.endDate, today) === s.id).length }));
+}
+
+/** The trips for Home's open search: the typed words AND the selected status. */
+export function filterHomeTrips(trips: readonly Trip[], query: string, status: StatusFilter, today: string): Trip[] {
+  const list = matching(trips, query);
+  return status === 'all' ? list : list.filter((t) => tripPhase(t.startDate, t.endDate, today) === status);
 }

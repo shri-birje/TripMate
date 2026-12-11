@@ -95,6 +95,15 @@ export function balanceRowsFor(ctx: Pick<Ctx, 'state' | 'trip' | 'members' | 'ex
  */
 export function repaymentTableRead(state: RepaymentFakeState, table: string, params: URLSearchParams, trips: Record<string, any>[], userId: string, prefer = ''): Reply | null {
   if (!REPAYMENT_TABLES.includes(table)) return null;
+  if (!params.has('trip_id') && (table === 'repayments' || table === 'repayment_reversals') && (params.get('select') ?? '') === 'trip_id') {
+    // Home's batched "which trips have something pending" read: every trip the person is an active member of, trip ids only
+    const raw = params.get('status') ?? '';
+    const statuses = raw.startsWith('in.(') ? raw.slice(4, -1).split(',') : [raw.replace(/^eq\./, '')];
+    const mine = new Set(trips.filter((x) => !x._hidden && ((x._members ?? []) as Member[]).some((m) => m.user_id === userId && m.status === 'active')).map((x) => x.id));
+    state.readLog.push({ table: `${table}:pending`, from: 0 });
+    const rows = (table === 'repayments' ? state.repayments : state.reversals).filter((r) => mine.has(r.trip_id) && statuses.includes(r.status)).map((r) => ({ trip_id: r.trip_id }));
+    return ok(rows);
+  }
   const wanted = (params.get('trip_id') ?? '').replace(/^eq\./, '');
   const t = trips.find((x) => x.id === wanted && !x._hidden);
   const meRow = ((t?._members ?? []) as Member[]).find((m) => m.user_id === userId && m.status === 'active');

@@ -7616,6 +7616,7 @@ async function m8Flows(browser: Awaited<ReturnType<typeof chromium.launch>>) {
       await byId(p, 'photo-remove').click();
       await waitFor(async () => b.profile.avatar_path === null, 20000);
       await waitFor(async () => !(current in b.storage.objects), 15000);
+      await waitFor(async () => /^A$/.test(await text(p, 'profile-avatar').catch(() => '')), 10000); // the screen re-renders a moment after the data changes
       check('photos: removing clears the profile first and then deletes the file; the initial is back', b.profile.avatar_path === null && !(current in b.storage.objects) && /^A$/.test(await text(p, 'profile-avatar')));
       await ctx.close();
     });
@@ -8114,7 +8115,8 @@ async function perfMeasure(browser: Awaited<ReturnType<typeof chromium.launch>>)
       }
       return backend;
     };
-    const screens: [string, string][] = [['Home', '/'], ['Trip Details', `/trips/${uuid(1200)}`], ['Expenses', `/trips/${uuid(1200)}/expenses`], ['Insights', '/insights']];
+    const allScreens: [string, string][] = [['Home', '/'], ['Trip Details', `/trips/${uuid(1200)}`], ['Expenses', `/trips/${uuid(1200)}/expenses`], ['Insights', '/insights']];
+    const screens = process.env.PERF_ONLY ? allScreens.filter(([n]) => n === process.env.PERF_ONLY) : allScreens;
     const norm = (p: string) => p.replace(/\?.*$/, '').replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, ':id');
     const rows: string[] = [];
     for (const [name, url] of screens) {
@@ -9074,6 +9076,17 @@ async function phoneHomeFlows(browser: Awaited<ReturnType<typeof chromium.launch
     await byId(page, 'search-count').waitFor({ timeout: 8000 });
     const body = async () => await page.locator('body').innerText();
     check('phone search: typing filters trips live', /Goa Beach Week/.test(await body()) && !/Spiti Winter/.test(await body()));
+    const chipLabels = async () => (await page.locator('[data-testid^="home-chip-"]:visible').evaluateAll((els) => els.map((e) => (e.getAttribute('aria-label') ?? '').split(',')[0]))) as string[];
+    check('phone search: exactly four status filters in a fixed order, none made from trip places or earlier searches', JSON.stringify(await chipLabels()) === JSON.stringify(['All', 'Completed', 'Ongoing', 'Upcoming']));
+    check('phone search: All is selected by default and says so', (await byId(page, 'home-chip-all').getAttribute('aria-checked')) === 'true' && (await byId(page, 'home-chip-upcoming').getAttribute('aria-checked')) === 'false');
+    check('phone search: the filters show how many trips match the typed words', /1 trip/.test((await byId(page, 'home-chip-all').getAttribute('aria-label')) ?? '') && /1 trip/.test((await byId(page, 'home-chip-upcoming').getAttribute('aria-label')) ?? '') && /0 trips/.test((await byId(page, 'home-chip-completed').getAttribute('aria-label')) ?? ''));
+    await byId(page, 'home-chip-completed').click();
+    await byId(page, 'search-empty').waitFor({ timeout: 8000 });
+    check('phone search: a status and the typed words both apply, and the count follows', (await byId(page, 'home-chip-completed').getAttribute('aria-checked')) === 'true' && /0 trips match/.test(await byId(page, 'search-count').innerText()));
+    await byId(page, 'home-chip-upcoming').click();
+    await waitFor(async () => /Goa Beach Week/.test(await body()), 8000);
+    check('phone search: Upcoming with "goa" shows the one matching trip', /Goa Beach Week/.test(await body()) && !/Spiti Winter/.test(await body()) && /1 trip match/.test(await byId(page, 'search-count').innerText()));
+    await byId(page, 'home-chip-all').click();
     await byId(page, 'home-search-input').fill('zzzz');
     await byId(page, 'search-empty').waitFor({ timeout: 8000 });
     check('phone search: no match shows an empty state', (await n('search-empty')) === 1);
@@ -9217,12 +9230,49 @@ async function onboardingFlows(browser: Awaited<ReturnType<typeof chromium.launc
 
     // finishing with Next ... Get started also completes it
     const f = await run('finish path', (b) => { b.profile = { ...b.profile, onboarding_completed_at: null }; }, true);
+    const title = async () => (await byId(f.page, 'onboarding-title').innerText()).trim();
+    const t1 = await title();
+    check('the first screen introduces TripMate and has no Back', /journey starts here/i.test(t1) && (await byId(f.page, 'onboarding-back').count()) === 0 && (await byId(f.page, 'onboarding-skip').count()) === 1);
+    await byId(f.page, 'onboarding-next').click();
+    await waitFor(async () => /Plan together/i.test(await title().catch(() => '')));
+    check('Next moves to planning, and Back is offered', /Plan together/i.test(await title()) && (await byId(f.page, 'onboarding-back').count()) === 1);
+    await byId(f.page, 'onboarding-back').click();
+    check('Back returns to the first screen', await waitFor(async () => /journey starts here/i.test(await title().catch(() => ''))));
     await byId(f.page, 'onboarding-next').click();
     await byId(f.page, 'onboarding-next').click();
+    await waitFor(async () => /Split expenses/i.test(await title().catch(() => '')));
+    const money = (await byId(f.page, 'onboarding').innerText()).toLowerCase();
+    check('the money screen says repayments are recorded and never claims to process payments', /outside the app/.test(money) && !/pay now|payment gateway|pay with/.test(money));
+    await byId(f.page, 'onboarding-next').click();
+    await waitFor(async () => /Travel smarter/i.test(await title().catch(() => '')));
+    check('the last screen offers Get started and hides Skip', (await byId(f.page, 'onboarding-next').innerText()).trim() === 'Get started' && (await byId(f.page, 'onboarding-skip').count()) === 0);
+    if (process.env.UI_CHECK_ONBOARD_SHOTS) await f.page.screenshot({ path: path.join(process.env.UI_CHECK_ONBOARD_SHOTS, 'last-desktop.png') });
     await byId(f.page, 'onboarding-next').click();
     await byId(f.page, 'home-header').waitFor({ timeout: 15000 });
     check('Get started completes it on the account', await waitFor(() => calls(f.backend).length === 1));
     await f.context.close();
+
+    if (process.env.UI_CHECK_ONBOARD_SHOTS) {
+      const dir = process.env.UI_CHECK_ONBOARD_SHOTS;
+      fs.mkdirSync(dir, { recursive: true });
+      for (const v of [{ n: 'phone-360x640-light', w: 360, h: 640, dark: false }, { n: 'phone-390x844-light', w: 390, h: 844, dark: false }, { n: 'phone-390x844-dark', w: 390, h: 844, dark: true }, { n: 'tablet-820x1180-light', w: 820, h: 1180, dark: false }, { n: 'desktop-1280x800-dark', w: 1280, h: 800, dark: true }]) {
+        const ctx = await browser.newContext({ viewport: { width: v.w, height: v.h } });
+        const bk = newBackend();
+        bk.profile = { ...bk.profile, onboarding_completed_at: null };
+        await installFakeSupabase(ctx, bk);
+        await sessionInStorage(ctx);
+        await ctx.addInitScript((d) => window.localStorage.setItem('tripmate.theme-preference', d ? 'dark' : 'light'), v.dark);
+        const pg = await ctx.newPage();
+        await pg.goto(`${BASE}/`);
+        await byId(pg, 'onboarding').waitFor({ timeout: 20000 });
+        for (let n = 0; n < 4; n++) {
+          await pg.waitForTimeout(900);
+          await pg.screenshot({ path: path.join(dir, `${v.n}-${n + 1}.png`) });
+          if (n < 3) await byId(pg, 'onboarding-next').click();
+        }
+        await ctx.close();
+      }
+    }
 
     // finished (grandfathered) account and a database without the column: never shown, no crash
     const d = await run('a grandfathered account', () => undefined, false);

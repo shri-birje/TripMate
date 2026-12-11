@@ -1,48 +1,51 @@
-import { Pressable, ScrollView } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { AppText } from '../../components/AppText';
-import { StaggerIn } from '../../components/StaggerIn';
 import { hapticSelect } from '../../lib/haptics';
 import { useTheme } from '../../theme/ThemeProvider';
 import { spacing } from '../../theme/tokens';
-import type { HomeChip } from './homeFilters';
+import type { HomeChip, StatusFilter } from './homeFilters';
 
-/** The quick filters under the open search: statuses and places taken from the person's real trips. One at a time; tap again to clear. */
-export function HomeChips({ chips, activeId, onChange }: { chips: HomeChip[]; activeId: string | null; onChange: (id: string | null) => void }) {
+/** The four status filters under the open search. One is always selected (All by default); they wrap rather than scroll, so none is ever cut off. */
+export function HomeChips({ chips, activeId, onChange }: { chips: HomeChip[]; activeId: StatusFilter; onChange: (id: StatusFilter) => void }) {
   const { colors } = useTheme();
-  if (chips.length === 0) return null;
   return (
-    <ScrollView testID="home-chips" horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: spacing.sm, paddingVertical: 2, paddingRight: spacing.md }} accessibilityLabel="Quick filters">
-      {chips.map((c, i) => {
+    <View testID="home-chips" role="radiogroup" aria-label="Filter by trip status" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+      {chips.map((c) => {
         const on = c.id === activeId;
         return (
-          <StaggerIn key={c.id} index={i}>
-            <Pressable
-              testID={`home-chip-${c.id}`}
-              role="button"
-              aria-pressed={on}
-              aria-label={`${c.label}, ${c.count} ${c.count === 1 ? 'trip' : 'trips'}${on ? ', selected' : ''}`}
-              onPress={() => {
-                hapticSelect();
-                onChange(on ? null : c.id);
-              }}
-              style={({ pressed }) => ({
-                minHeight: 36,
-                paddingHorizontal: 14,
-                borderRadius: 18,
-                justifyContent: 'center',
-                backgroundColor: on ? colors.primary : colors.surface,
-                borderWidth: 1,
-                borderColor: on ? colors.primary : colors.border,
-                opacity: pressed ? 0.8 : 1,
-              })}
-            >
-              <AppText variant="small" style={{ fontWeight: '600', color: on ? colors.onPrimary : colors.textPrimary }}>
-                {c.label}
-              </AppText>
-            </Pressable>
-          </StaggerIn>
+          <Pressable
+            key={c.id}
+            testID={`home-chip-${c.id}`}
+            role="radio"
+            aria-checked={on}
+            aria-label={`${c.label}, ${c.count} ${c.count === 1 ? 'trip' : 'trips'}${on ? ', selected' : ''}`}
+            onPress={() => {
+              if (on) return;
+              hapticSelect();
+              onChange(c.id);
+            }}
+            style={({ pressed }) => ({
+              minHeight: 40,
+              paddingHorizontal: 14,
+              borderRadius: 20,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              backgroundColor: on ? colors.primary : colors.surface,
+              borderWidth: 1,
+              borderColor: on ? colors.primary : colors.border,
+              opacity: pressed ? 0.8 : 1,
+            })}
+          >
+            <AppText variant="small" style={{ fontWeight: '600', color: on ? colors.onPrimary : colors.textPrimary }}>
+              {c.label}
+            </AppText>
+            <AppText variant="small" style={{ color: on ? colors.onPrimary : colors.textSecondaryOnSurface, opacity: on ? 0.85 : 1 }}>
+              {c.count}
+            </AppText>
+          </Pressable>
         );
       })}
-    </ScrollView>
+    </View>
   );
 }

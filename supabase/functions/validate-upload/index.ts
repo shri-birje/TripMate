@@ -26,17 +26,17 @@ Deno.serve((req) =>
       },
       remove: async (bucket, names) => {
         const r = await sb.storage.from(bucket).remove(names);
-        return { error: r.error ? { message: r.error.message } : null };
+        return { error: r.error ? { message: r.error.message, statusCode: (r.error as { statusCode?: string }).statusCode } : null };
       },
     },
     pointers: {
       clearAvatarIf: async (name) => {
         const r = await sb.from('profiles').update({ avatar_path: null }, { count: 'exact' }).eq('avatar_path', name);
-        return { count: r.count ?? 0, error: r.error ? { message: r.error.message } : null };
+        return { count: r.count ?? 0, error: r.error ? { message: r.error.message, statusCode: r.error.code } : null };
       },
       clearCoverIf: async (name) => {
         const r = await sb.from('trips').update({ cover_image_path: null }, { count: 'exact' }).eq('cover_image_path', name);
-        return { count: r.count ?? 0, error: r.error ? { message: r.error.message } : null };
+        return { count: r.count ?? 0, error: r.error ? { message: r.error.message, statusCode: r.error.code } : null };
       },
     },
   }),

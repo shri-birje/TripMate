@@ -242,3 +242,120 @@ describe('handleUpload: observe mode', () => {
     expect(w.log.some((e) => e.event === 'upload_would_reject')).toBe(true);
   });
 });
+
+// ---- retries: transient failures are retried within a bound; persistent ones are reported; nothing waits in tests
+
+const FAST = { attempts: 3, baseMs: 200, budgetMs: 2500 };
+/** A clock that advances only when the handler sleeps, so the budget is exercised without real waiting. */
+function clock() {
+  let t = 0;
+  const sleeps: number[] = [];
+  return { sleeps, env: { now: () => t, sleep: async (ms: number) => { sleeps.push(ms); t += ms; } } };
+}
+
+describe('handleUpload: bounded retries', () => {
+  it('a temporary Storage read failure is retried and then succeeds', async () => {
+    const w = world({ bytes: jpeg(jfif, sof(256, 256)) });
+    let calls = 0;
+    const real = w.deps.storage.download;
+    w.deps.storage.download = async (b, n) => (++calls < 3 ? { data: null, error: { message: 'upstream timeout', statusCode: '503' } } : real(b, n));
+    const c = clock();
+    w.deps.retry = FAST;
+    w.deps.retryEnv = c.env;
+    expect(await (await handleUpload(req(event()), w.deps)).json()).toEqual({ result: 'ok' });
+    expect(calls).toBe(3);
+    expect(c.sleeps).toEqual([200, 400]); // exponential backoff
+  });
+  it('a persistent failure is retried up to the limit, then answers 500 and logs it as persistent', async () => {
+    const w = world({ bytes: new Uint8Array([0, 0]) });
+    let calls = 0;
+    w.deps.storage.download = async () => (++calls, { data: null, error: { message: 'connection reset', statusCode: '502' } });
+    w.deps.retry = FAST;
+    w.deps.retryEnv = clock().env;
+    expect((await handleUpload(req(event()), w.deps)).status).toBe(500);
+    expect(calls).toBe(3);
+    expect(w.log.find((e) => e.event === 'upload_check_failed')).toMatchObject({ stage: 'download', attempts: 3, persistent: true });
+    expect(w.state.removed).toEqual([]);
+  });
+  it('the total wait never exceeds the budget, however many attempts are allowed', async () => {
+    const w = world({ bytes: new Uint8Array([0, 0]) });
+    w.deps.storage.download = async () => ({ data: null, error: { message: 'timeout', statusCode: '504' } });
+    const c = clock();
+    w.deps.retry = { attempts: 10, baseMs: 500, budgetMs: 1200 };
+    w.deps.retryEnv = c.env;
+    await handleUpload(req(event()), w.deps);
+    expect(c.sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(1200);
+  });
+  it('a missing file, a refusal and a bad request are never retried', async () => {
+    const w = world({ bytes: null });
+    let calls = 0;
+    w.deps.storage.download = async () => (++calls, { data: null, error: { message: 'Object not found', statusCode: '404' } });
+    w.deps.retry = FAST;
+    w.deps.retryEnv = clock().env;
+    expect(await (await handleUpload(req(event()), w.deps)).json()).toEqual({ result: 'already_gone' });
+    expect(calls).toBe(1);
+    const w2 = world({ bytes: new Uint8Array([0, 0]) });
+    let c2 = 0;
+    w2.deps.storage.download = async () => (++c2, { data: null, error: { message: 'Forbidden', statusCode: '403' } });
+    w2.deps.retry = FAST;
+    w2.deps.retryEnv = clock().env;
+    expect((await handleUpload(req(event()), w2.deps)).status).toBe(500);
+    expect(c2).toBe(1);
+  });
+  it('a temporary pointer-update failure is retried, and the pointer ends cleared exactly once', async () => {
+    const w = world({ bytes: new Uint8Array([0, 0]) });
+    w.state.pointers.avatars.set('u1', AV);
+    let calls = 0;
+    const real = w.deps.pointers.clearAvatarIf;
+    w.deps.pointers.clearAvatarIf = async (n) => (++calls < 2 ? { count: 0, error: { message: 'database timeout', statusCode: '504' } } : real(n));
+    w.deps.retry = FAST;
+    w.deps.retryEnv = clock().env;
+    expect(await (await handleUpload(req(event()), w.deps)).json()).toEqual({ result: 'rejected', reason: 'not_jpeg' });
+    expect(calls).toBe(2);
+    expect(w.state.pointers.avatars.get('u1')).toBe('');
+    expect(w.state.removed).toEqual([AV]);
+  });
+  it('a removal that succeeded before its answer was lost is not a failure on retry', async () => {
+    const w = world({ bytes: new Uint8Array([0, 0]) });
+    let calls = 0;
+    w.deps.storage.remove = async (_b, names) => {
+      calls += 1;
+      for (const n of names) w.state.files.delete(n);
+      if (calls === 1) return { error: { message: 'timeout while waiting for response', statusCode: '504' } };
+      return { error: { message: 'Object not found', statusCode: '404' } };
+    };
+    w.deps.retry = FAST;
+    w.deps.retryEnv = clock().env;
+    expect(await (await handleUpload(req(event()), w.deps)).json()).toEqual({ result: 'rejected', reason: 'not_jpeg' });
+    expect(calls).toBe(2);
+    expect(w.state.files.has(AV)).toBe(false);
+  });
+  it('an exhausted removal answers 500 with the persistent flag, and the retry later completes it', async () => {
+    const w = world({ bytes: new Uint8Array([0, 0]), removeError: true });
+    w.deps.retry = FAST;
+    w.deps.retryEnv = clock().env;
+    expect((await handleUpload(req(event()), w.deps)).status).toBe(500);
+    expect(w.log.find((e) => e.event === 'upload_check_failed' && e.stage === 'remove')).toMatchObject({ persistent: true, attempts: 3 });
+    const w2 = world({ bytes: new Uint8Array([0, 0]) });
+    w2.deps.retry = FAST;
+    w2.deps.retryEnv = clock().env;
+    expect(await (await handleUpload(req(event()), w2.deps)).json()).toEqual({ result: 'rejected', reason: 'not_jpeg' });
+  });
+  it('retries never touch a newer replacement photo', async () => {
+    const OLD = '11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333.jpg';
+    const NEW = '11111111-1111-4111-8111-111111111111/44444444-4444-4444-8444-444444444444.jpg';
+    const w = world({ bytes: new Uint8Array([0, 1]) });
+    w.state.files.set(OLD, new Uint8Array([0, 1]));
+    w.state.files.set(NEW, jpeg(jfif, sof(256, 256)));
+    w.state.pointers.avatars.set('u1', NEW);
+    let calls = 0;
+    const real = w.deps.pointers.clearAvatarIf;
+    w.deps.pointers.clearAvatarIf = async (n) => (++calls < 2 ? { count: 0, error: { message: 'timeout', statusCode: '504' } } : real(n));
+    w.deps.retry = FAST;
+    w.deps.retryEnv = clock().env;
+    await handleUpload(req(event({ record: { bucket_id: 'avatars', name: OLD } })), w.deps);
+    expect(w.state.pointers.avatars.get('u1')).toBe(NEW);
+    expect(w.state.files.has(NEW)).toBe(true);
+    expect(w.state.removed).toEqual([OLD]);
+  });
+});

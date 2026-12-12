@@ -2,6 +2,8 @@
 
 TripMate is an app for planning group trips and keeping shared expenses honest. A group plans a trip together (itinerary, packing, tasks, polls), records who paid for what and how each cost is split, sees exactly who owes whom, and records repayments once people have settled up outside the app. **TripMate never holds, moves or processes money.**
 
+**Live website: [tripmate-7sw.pages.dev](https://tripmate-7sw.pages.dev)**. Sign up, plan a trip and try it in any browser.
+
 One TypeScript codebase serves the website, Android and iOS (Expo / React Native Web). Data lives in Supabase (PostgreSQL, Auth, Storage), and the rules that protect money and membership are enforced in the database rather than trusted to the client.
 
 <p>
@@ -86,7 +88,7 @@ npm run ui:check       # Playwright against a simulated Supabase (needs Chromium
 
 ## Limitations
 
-- Not deployed yet, and not yet verified on a physical Android device or against concurrent real database sessions; those checks are tracked in [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md).
+- The website is live; the Android app is not released yet and is not yet verified on a physical Android device or against concurrent real database sessions; those checks are tracked in [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md).
 - Open launch items: a verified backup and restore routine, real concurrent-session verification, and the choices listed in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (server-side image validation setup, CAPTCHA only if abuse appears, no per-visitor limit on the signed-out invitation preview).
 - A trip's currency is fixed at creation. Maps, bookings, notifications, offline mode, payment-gateway settlement and account deletion are not implemented.
 - Changes made by other members appear within about 30 seconds (polling, not Realtime).

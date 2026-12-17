@@ -8,7 +8,8 @@ One TypeScript codebase serves the website, Android and iOS (Expo / React Native
 
 ## Product demo
 
-[![TripMate 25-second product demo](docs/media/TripMate-Demo-Thumbnail.jpg)](https://github.com/shri-birje/TripMate/releases/download/v0.1.0/TripMate-Demo.mp4)
+https://github.com/user-attachments/assets/d360ba50-edcd-4856-9854-cb5c2df7c6c0
+
 
 [Watch or download the 25-second demo (MP4)](https://github.com/shri-birje/TripMate/releases/download/v0.1.0/TripMate-Demo.mp4). Live website: [tripmate-7sw.pages.dev](https://tripmate-7sw.pages.dev). Android build: [v0.1.0 release](https://github.com/shri-birje/TripMate/releases/tag/v0.1.0).
 

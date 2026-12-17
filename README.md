@@ -6,6 +6,14 @@ TripMate is an app for planning group trips and keeping shared expenses honest. 
 
 One TypeScript codebase serves the website, Android and iOS (Expo / React Native Web). Data lives in Supabase (PostgreSQL, Auth, Storage), and the rules that protect money and membership are enforced in the database rather than trusted to the client.
 
+## Product demo
+
+[![TripMate 25-second product demo](docs/media/TripMate-Demo-Thumbnail.jpg)](https://github.com/shri-birje/TripMate/releases/download/v0.1.0/TripMate-Demo.mp4)
+
+[Watch or download the 25-second demo (MP4)](https://github.com/shri-birje/TripMate/releases/download/v0.1.0/TripMate-Demo.mp4). Live website: [tripmate-7sw.pages.dev](https://tripmate-7sw.pages.dev). Android build: [v0.1.0 release](https://github.com/shri-birje/TripMate/releases/tag/v0.1.0).
+
+The demo shows the real app with synthetic data (made-up names and amounts). The music is original and synthesized for the video. Trip cover photographs come from Wikimedia Commons under CC BY / CC BY-SA licences; authors and licences are listed in [docs/PHOTO_CREDITS.md](docs/PHOTO_CREDITS.md).
+
 <p>
   <img src="apps/app/assets/landing/trips-light.jpg" width="24%" alt="Trips home screen">
   <img src="apps/app/assets/landing/trip-light.jpg" width="24%" alt="A trip with its cover photo and tabs">

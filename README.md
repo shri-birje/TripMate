@@ -21,6 +21,16 @@ One TypeScript codebase serves the website, Android and iOS (Expo / React Native
 
 All screenshots show the running app with synthetic data. Cover photographs are credited in [docs/PHOTO_CREDITS.md](docs/PHOTO_CREDITS.md).
 
+## Android (portfolio preview)
+
+A signed Android build, [v0.1.0](https://github.com/shri-birje/TripMate/releases/tag/v0.1.0), is a portfolio demonstration build for private testing. It runs standalone against the same live backend as the website; no laptop or development server is needed.
+
+1. Download `TripMate-0.1.0.apk` from the release and compare its SHA-256 with the one in the release notes.
+2. Open the file on an Android 7.0+ phone and allow installing from that source when asked.
+3. A development build signed with a different key must be uninstalled first (Android refuses to update across signing keys).
+
+Build steps and signing requirements: [docs/ANDROID_RELEASE_APK.md](docs/ANDROID_RELEASE_APK.md).
+
 ## What it does
 
 - **Trips and people:** trips with dates, destination and currency; administrators and members; named guests that a real person can later claim; invitation links that are valid for 7 days and **never add anyone by themselves** (an administrator approves each request); optional cover photo (private, cropped on the device).
@@ -88,7 +98,7 @@ npm run ui:check       # Playwright against a simulated Supabase (needs Chromium
 
 ## Limitations
 
-- The website is live; the Android app is not released yet and is not yet verified on a physical Android device or against concurrent real database sessions; those checks are tracked in [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md).
+- The website is live and the Android preview build was tested by the author on one physical phone. It is a portfolio demonstration, not a production launch: Terms and Privacy are drafts, and verification against concurrent real database sessions is tracked in [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md).
 - Open launch items: a verified backup and restore routine, real concurrent-session verification, and the choices listed in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (server-side image validation setup, CAPTCHA only if abuse appears, no per-visitor limit on the signed-out invitation preview).
 - A trip's currency is fixed at creation. Maps, bookings, notifications, offline mode, payment-gateway settlement and account deletion are not implemented.
 - Changes made by other members appear within about 30 seconds (polling, not Realtime).
